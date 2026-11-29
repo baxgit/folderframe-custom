@@ -75,6 +75,12 @@ http://<nas-ip>:8088/?album=Library&tv=1&interval=10&remember=0&blur=kiosk&fade=
 - **Live Photos.** An iPhone Live Photo is stored as a still (`IMG_1234.HEIC`) plus a short clip
   (`IMG_1234.MOV`). Upstream lists both as separate items, so each Live Photo appears twice. This build hides the
   `.mov` when a still image with the same name is in the same folder. Stand-alone videos are not affected.
+  Some tools also save the video half of a Live Photo under an **image name** (`IMG_1234.HEIC` that is really
+  QuickTime video). Those have no picture to preview, so the library showed "Preview unavailable", and the
+  slideshow played them as "Live Photo motion". This build recognises them by their contents (the first 64
+  bytes of the file) and leaves them out: a library tile whose preview fails is checked once and hidden if it is
+  video, and the slideshow skips the file the first time it meets one. If a folder holds nothing else, they are
+  shown as before. Nothing is deleted or changed on the NAS.
 - **Fast HEIC display.** Chrome on Linux cannot display HEIC, so upstream downloads the original, loads a 3 MB
   decoder and converts it in the browser, which shows "Preparing HEIC image..." for several seconds on the first
   photo. This build shows the server-made **WebP copy** instead when it is large enough for the screen, and falls
@@ -177,8 +183,10 @@ node --test tests/configuration.test.cjs tests/resilience.test.cjs tests/about.t
 
 - Tested in desktop Chrome and with the project's test suite. Behaviour on a Raspberry Pi has not been measured;
   if `blur=kiosk` or the crossfade stutters there, `blur=soft` is lighter and `fade` can be left off.
-- The Live Photo filter only pairs a `.mov` with a still of the same name in the same folder; it does not look at
-  file contents or timestamps.
+- The `.mov` filter only pairs a `.mov` with a still of the same name in the same folder. Disguised clips (an image
+  name on video contents) are found by looking inside the file, but only when a library preview fails or the
+  slideshow reaches the file, so one may flash on the very first pass before it is skipped. The "files" count in
+  the library footer still includes hidden clips.
 - The blur and crossfade work from the photo the viewer has already decoded. Videos show without a backdrop.
 - The upstream base image is pinned, so upstream fixes (including security fixes) only arrive when the pin is updated.
 

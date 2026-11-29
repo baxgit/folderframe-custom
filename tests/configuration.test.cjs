@@ -4499,3 +4499,65 @@ test('local patch: a failed preview tile names its file', async () => {
     assert.ok(note, 'unavailable note added');
     assert.equal(note.children[0].textContent, 'IMG_0042.HEIC');
 });
+
+// ---- Local patch: Live Photo motion clips saved under an image name are skipped ----
+test('local patch: firstPlayableIndex passes over known motion clips and wraps round', async () => {
+    const app = await boot();
+    vm.runInContext(`mediaFiles = ['/p/a.jpg', '/p/b.heic', '/p/c.heic', '/p/d.jpg']; motionClips.clear(); motionClips.add('/p/b.heic'); motionClips.add('/p/c.heic');`, app.context);
+    assert.equal(vm.runInContext('firstPlayableIndex(1)', app.context), 3);
+    assert.equal(vm.runInContext('firstPlayableIndex(0)', app.context), 0);
+    assert.equal(vm.runInContext('firstPlayableIndex(3)', app.context), 3);
+    assert.equal(vm.runInContext('hasPlayableMedia()', app.context), true);
+    vm.runInContext(`motionClips.add('/p/a.jpg'); motionClips.add('/p/d.jpg');`, app.context);
+    assert.equal(vm.runInContext('hasPlayableMedia()', app.context), false, 'nothing left to show');
+    assert.equal(vm.runInContext('firstPlayableIndex(1)', app.context), 1, 'gives up rather than looping');
+});
+
+test('local patch: a mislabelled HEIC clip is skipped, not played, when other photos exist', async () => {
+    const app = await boot();
+    app.context.motionBytes = bmff('qt  ', ['hvc1']);
+    vm.runInContext(`motionClips.clear();
+        getSpecialImageURL = async () => { throw reclassifiedContainerError('quicktime', motionBytes); };
+        mediaFiles = ['https://example.test/IMG_1.heic', 'https://example.test/IMG_2.jpg']; enterFullScreenViewer(0);`, app.context);
+    await app.get('gallery-image').onerror();
+    await Promise.resolve(); await Promise.resolve();
+    assert.equal(vm.runInContext('motionClips.has("https://example.test/IMG_1.heic")', app.context), true, 'remembered');
+    assert.equal(vm.runInContext('currentIndex', app.context), 1, 'moved on to the next photo');
+    assert.equal(vm.runInContext('reclassifiedVideoActive', app.context), false, 'no motion video played');
+});
+
+test('local patch: a failed JPEG that is really QuickTime is skipped when other photos exist', async () => {
+    const app = await boot();
+    app.context.sniffContainer = async () => ({ container: 'quicktime', data: bmff('qt  ', ['avc1']) });
+    vm.runInContext(`motionClips.clear(); mediaFiles = ['https://example.test/clip.jpg', 'https://example.test/real.jpg']; enterFullScreenViewer(0);`, app.context);
+    await app.get('gallery-image').onerror();
+    assert.equal(vm.runInContext('currentIndex', app.context), 1);
+    assert.equal(vm.runInContext('reclassifiedVideoActive', app.context), false);
+});
+
+test('local patch: showMedia passes over a clip that is already known', async () => {
+    const app = await boot();
+    vm.runInContext(`motionClips.clear(); mediaFiles = ['https://example.test/a.jpg', 'https://example.test/clip.heic', 'https://example.test/c.jpg'];
+        motionClips.add('https://example.test/clip.heic'); showMedia(1);`, app.context);
+    assert.equal(vm.runInContext('currentIndex', app.context), 2);
+});
+
+test('local patch: a grid tile whose preview failed is hidden when the file is really video', async () => {
+    const app = await boot();
+    const hidden = [];
+    app.context.sniffContainer = async () => ({ container: 'quicktime', data: null });
+    vm.runInContext("motionClips.clear(); mediaFiles = ['https://example.test/IMG_1.heic', 'https://example.test/b.jpg']", app.context);
+    app.context.clipTile = Object.assign(app.context.document.createElement('button'), { dataset: { mediaIndex: '0' } });
+    app.context.clipImage = app.context.document.createElement('img');
+    vm.runInContext('watchThumbnail(clipImage, clipTile); clipImage.onerror();', app.context);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    assert.equal(app.context.clipTile.style.display, 'none');
+    assert.equal(vm.runInContext('motionClips.has("https://example.test/IMG_1.heic")', app.context), true);
+    // an ordinary failed preview keeps its tile
+    app.context.sniffContainer = async () => ({ container: 'heic', data: null });
+    app.context.okTile = Object.assign(app.context.document.createElement('button'), { dataset: { mediaIndex: '1' } });
+    app.context.okImage = app.context.document.createElement('img');
+    vm.runInContext('watchThumbnail(okImage, okTile); okImage.onerror();', app.context);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    assert.notEqual(app.context.okTile.style.display, 'none');
+});

@@ -11,7 +11,8 @@
 //     blur=soft|kiosk   bluramount=<px>   fade=<ms>   clock=br|bl|tr|tl   clockfmt=12
 //     newest=<N>   pair=1   caption=location   captionpos=bl|br|tl|tr
 // Always on (no option):
-//     - hide the .mov clip of an iPhone Live Photo when a still with the same name exists
+//     - hide the .mov clip of an iPhone Live Photo when a still with the same name exists, and skip video
+//       clips saved under an image name (IMG_1234.HEIC that is really QuickTime), found by their contents
 //     - show HEIC photos from the server-made WebP copy (needs FOLDERFRAME_THUMBNAIL_SIZE ~2048)
 //     - show the "Loading image..." note only after a delay, and never in TV mode
 // See CUSTOM.md for what each one does and how the image is built.
@@ -2316,6 +2317,22 @@ async function sniffContainer(filepath, signal) {
     }
 }
 
+// Local patch: hide Live Photo motion clips that are saved under an image name.
+// Some copy/sync tools store the video half of an iPhone Live Photo as "IMG_1234.HEIC" even though the bytes
+// are QuickTime video. The thumbnail maker cannot draw those (the library shows "Preview unavailable") and
+// upstream plays them as "Live Photo motion". They are found by their contents, not their names: whenever a
+// file with an image name turns out to be QuickTime, it is remembered here and skipped, in the library view
+// and the slideshow, as long as there is another photo to show.
+const motionClips = new Set();
+function hasPlayableMedia() { return mediaFiles.some(file => !motionClips.has(file)); }
+function firstPlayableIndex(index) {
+    const n = mediaFiles.length;
+    for (let step = 0; step < n; step++) {
+        const candidate = (index + step) % n;
+        if (!motionClips.has(mediaFiles[candidate])) return candidate;
+    }
+    return index;
+}
 function ascii(bytes, start, end) {
     return String.fromCharCode(...bytes.slice(start, end));
 }
@@ -3328,6 +3345,15 @@ function watchThumbnail(element, item, videoThumbnail = false) {
             fallback.appendChild(name);
         }
         item.appendChild(fallback);
+        // Local patch: an image-named file that is really a Live Photo clip has no preview; drop its tile.
+        const file = mediaFiles[Number(item.dataset?.mediaIndex)];
+        if (file && isImageFile(file) && !motionClips.has(file)) {
+            sniffContainer(file, session?.controller.signal).then(result => {
+                if (result?.container !== 'quicktime') return;
+                motionClips.add(file);
+                item.hidden = true; item.style.display = 'none';
+            }).catch(() => {});
+        }
     };
     // Native lazy images start their deadline only once in preload range.
     element.startDeadline = () => {
@@ -4028,6 +4054,11 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
     reclassifiedVideoActive = false;
     cancelSlideshowTimer();
     currentIndex = (index + mediaFiles.length) % mediaFiles.length;
+    // Local patch: a known Live Photo motion clip with an image name is passed over (see motionClips).
+    if (motionClips.has(mediaFiles[currentIndex]) && hasPlayableMedia()) {
+        const target = firstPlayableIndex(currentIndex);
+        if (target !== currentIndex) return showMedia(target, { preservePhotoInfo, solo });
+    }
     const filepath = mediaFiles[currentIndex];
     // Local patch: location caption. The place is looked up now (prepare), but the caption on screen only
     // changes when the new photo itself appears (img.onload below), or is cleared when a video starts or an
@@ -4154,6 +4185,15 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
             applyImageRotation();
             if (slideshowPlaying) startSlideshowTimer();
         };
+        // Local patch: this file has an image name but holds QuickTime video (a Live Photo motion clip).
+        // Remember that and move on to a real photo; returns false (so the clip plays, as upstream does)
+        // only when there is nothing else to show.
+        const skipMotionClip = () => {
+            motionClips.add(filepath);
+            if (!hasPlayableMedia()) { motionClips.delete(filepath); return false; }
+            showMedia(firstPlayableIndex(currentIndex + 1));
+            return true;
+        };
         img.onerror = async () => {
             if (!isCurrent()) return;
             if (session.heicPreflight || session.pairPreflight) return; // Local patch: ignore the stray error from clearing src while the WebP copy / a photo pair is prepared
@@ -4172,6 +4212,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
                 } catch (error) {
                     if (!isCurrent() || error.name === 'AbortError') return;
                     if (isQuickTimeReclassification(error)) {
+                        if (skipMotionClip()) return; // Local patch
                         const url = URL.createObjectURL(new Blob([error.data], { type: 'video/quicktime' }));
                         playVideoSource(url, true, url);
                     } else showMediaError('heic', filepath, error);
@@ -4183,7 +4224,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
                 return null;
             });
             if (!isCurrent()) return;
-            if (sniffed?.container === 'quicktime') playVideoSource(filepath, true);
+            if (sniffed?.container === 'quicktime') { if (!skipMotionClip()) playVideoSource(filepath, true); } // Local patch: skip it when there is something else to show
             else if (sniffed?.container === 'heic') {
                 if (session.heicFallbackAttempted) return showMediaError('heic', filepath);
                 session.heicFallbackAttempted = true;
@@ -4197,6 +4238,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
                 } catch (error) {
                     if (!isCurrent() || error.name === 'AbortError') return;
                     if (isQuickTimeReclassification(error)) {
+                        if (skipMotionClip()) return; // Local patch
                         const url = URL.createObjectURL(new Blob([error.data], { type: 'video/quicktime' }));
                         playVideoSource(url, true, url);
                     } else showMediaError('heic', filepath, error);
