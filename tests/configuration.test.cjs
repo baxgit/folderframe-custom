@@ -3870,6 +3870,22 @@ test('local patch: hides a .mov that shares a base name with a still image in th
         'IMG_0005.HEIC', 'IMG_0005_Original_HEVC.MOV', 'holiday.mov'].sort());
 });
 
+test('local patch: hides a .mov whose date-time stamp is within 2 s of a still, or whose still was edited (IMG_E)', async () => {
+    const app = await boot();
+    const hrefs = ['IMG_20260903_120446.HEIC', 'IMG_20260903_120445.MOV',   // clip stamped 1 s earlier: hidden
+        'IMG_20260908_141023.HEIC', 'IMG_20260908_141026.MOV',               // 3 s apart: a real video, kept
+        'IMG_20260910_092229.HEIC', 'IMG_20260910_092231.mov',               // exactly 2 s: hidden
+        'IMG_E0042.HEIC', 'IMG_0042.MOV',                                    // edited still: hidden
+        'IMG_20261009_135300.MOV', 'IMG_20261010_135300.HEIC'];              // different day: kept
+    app.context.DOMParser = class { parseFromString() {
+        return { querySelectorAll: () => hrefs.map(href => ({ getAttribute: () => href })) };
+    } };
+    const listing = await vm.runInContext("scanDirectory('Family', { bypassCache: true })", app.context);
+    const names = Array.from(listing.filePaths, p => decodeURIComponent(p.split('/').pop())).sort();
+    assert.deepEqual(names, ['IMG_20260903_120446.HEIC', 'IMG_20260908_141023.HEIC', 'IMG_20260908_141026.MOV',
+        'IMG_20260910_092229.HEIC', 'IMG_20261009_135300.MOV', 'IMG_20261010_135300.HEIC', 'IMG_E0042.HEIC'].sort());
+});
+
 test('local patch: blur backdrop is off unless enabled and needs an observer and a parent', async () => {
     const app = await boot();
     const fake = () => ({ style: {}, src: '', currentSrc: '' });

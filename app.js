@@ -2475,18 +2475,31 @@ async function scanDirectory(folder = currentFolder, options = {}) {
 
     if (ignored) { files.clear(); folders.clear(); }
 
-    // Local patch: hide the .mov motion clip of an iPhone Live Photo when a still
-    // image with the same base name sits in the same folder (IMG_1234.HEIC + IMG_1234.MOV).
+    // Local patch: hide the .mov motion clip of an iPhone Live Photo when its still image sits in the
+    // same folder. A clip matches a still when (a) the base names are the same (IMG_1234.HEIC + IMG_1234.MOV;
+    // an edited still IMG_E1234 counts as IMG_1234), or (b) both names carry a date-time stamp
+    // (IMG_20260903_120446, as written by Synology Photos "Rename by Date Taken") and the stamps are
+    // within 2 seconds, because the clip and the still can be stamped a second apart.
     // Stand-alone videos are left alone. Upstream lists both files as separate items; this runs
     // after the folder's ignore rules so an ignored folder stays empty.
+    const baseOf = name => name.replace(/\.[^.]+$/, '').toLowerCase().replace(/^(img_)e(?=\d)/, '$1');
+    const stampOf = name => {
+        const match = /(?:^|[^0-9])(\d{4})(\d{2})(\d{2})[_ -]?(\d{2})(\d{2})(\d{2})(?:[^0-9]|$)/.exec(name);
+        return match ? Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6]) : null;
+    };
     const stillBaseNames = new Set();
+    const stillStamps = [];
     for (const name of files) {
-        if (isImageFile(name)) stillBaseNames.add(name.replace(/\.[^.]+$/, '').toLowerCase());
+        if (!isImageFile(name)) continue;
+        stillBaseNames.add(baseOf(name));
+        const stamp = stampOf(name);
+        if (stamp !== null) stillStamps.push(stamp);
     }
     for (const name of Array.from(files)) {
-        if (/\.mov$/i.test(name) && stillBaseNames.has(name.replace(/\.[^.]+$/, '').toLowerCase())) {
-            files.delete(name);
-        }
+        if (!/\.mov$/i.test(name)) continue;
+        const stamp = stampOf(name);
+        if (stillBaseNames.has(baseOf(name)) ||
+            (stamp !== null && stillStamps.some(still => Math.abs(still - stamp) <= 2000))) files.delete(name);
     }
 
     const filePaths = Array.from(files)

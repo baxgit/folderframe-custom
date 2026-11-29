@@ -74,7 +74,9 @@ http://<nas-ip>:8088/?album=Library&tv=1&interval=10&remember=0&blur=kiosk&fade=
 
 - **Live Photos.** An iPhone Live Photo is stored as a still (`IMG_1234.HEIC`) plus a short clip
   (`IMG_1234.MOV`). Upstream lists both as separate items, so each Live Photo appears twice. This build hides the
-  `.mov` when a still image with the same name is in the same folder. Stand-alone videos are not affected.
+  `.mov` when a still image with the same name is in the same folder (an edited `IMG_E1234` still counts as `IMG_1234`), or when both names carry a
+  date-time stamp (`IMG_20260903_120446`, from Synology Photos' "Rename by Date Taken") within 2 seconds of each other.
+  Other stand-alone videos are not affected.
   Some tools also save the video half of a Live Photo under an **image name** (`IMG_1234.HEIC` that is really
   QuickTime video). Those have no picture to preview, so the library showed "Preview unavailable", and the
   slideshow played them as "Live Photo motion". This build recognises them by their contents (the first 64
