@@ -854,16 +854,42 @@ const viewport = $('media-viewport');
 const container = $('media-container');
 const img = $('gallery-image');
 
-// Local patch: blurred backdrop behind photos that do not fill the screen (enable with ?blur=1).
-// The photo is drawn into a tiny canvas (no second download, works for converted HEIC) that CSS
+// Local patch: blurred backdrop behind photos that do not fill the screen.
+//   ?blur=1 or ?blur=soft  - small copy, heavy blur, darkened: a calm colour wash (the original look)
+//   ?blur=kiosk            - bigger copy, lighter blur, little darkening: the sides stay recognisable,
+//                            closer to Immich Kiosk's blurred background
+//   ?bluramount=<px>       - blur strength in CSS pixels (0-100) for either mode
+// The photo is drawn into a small canvas (no second download, works for converted HEIC) that CSS
 // scales up and blurs behind the normal image. It is hidden for videos and while loading.
+const BLUR_PRESETS = {
+    soft: { edge: 96, amount: 28, dim: 0.55, zoom: 1.25 },
+    kiosk: { edge: 640, amount: 10, dim: 0.85, zoom: 1.05 }
+};
+function parseBlurSettings(search) {
+    const params = new URLSearchParams(search);
+    const raw = String(params.get('blur') ?? '').toLowerCase();
+    const mode = raw === '1' || raw === 'soft' ? 'soft' : raw === 'kiosk' ? 'kiosk' : '';
+    if (!mode) return null;
+    const settings = { mode, ...BLUR_PRESETS[mode] };
+    const amount = params.get('bluramount');
+    if (amount !== null && /^\d{1,3}$/.test(amount)) settings.amount = Math.min(Number(amount), 100);
+    // enlarge enough that the soft edge of the blur is never visible at the screen border
+    settings.zoom = Math.max(settings.zoom, 1 + settings.amount / 200);
+    return settings;
+}
 function setupBlurBackdrop(image, mediaContainer, enabled, doc = document,
     Observer = typeof MutationObserver === 'function' ? MutationObserver : null) {
-    if (!enabled || !Observer || !mediaContainer || !mediaContainer.parentNode) return null;
+    const settings = enabled && typeof enabled === 'object' ? enabled : enabled ? { mode: 'soft', ...BLUR_PRESETS.soft } : null;
+    if (!settings || !Observer || !mediaContainer || !mediaContainer.parentNode) return null;
     const backdrop = doc.createElement('canvas');
     backdrop.id = 'blur-backdrop';
     backdrop.setAttribute('aria-hidden', 'true');
     backdrop.hidden = true;
+    backdrop.blurSettings = settings;
+    if (backdrop.style) {
+        backdrop.style.filter = `blur(${settings.amount}px) brightness(${settings.dim})`;
+        backdrop.style.transform = `scale(${settings.zoom})`;
+    }
     mediaContainer.parentNode.insertBefore(backdrop, mediaContainer);
     let painted = '';
     const update = () => {
@@ -872,7 +898,7 @@ function setupBlurBackdrop(image, mediaContainer, enabled, doc = document,
             backdrop.hidden = true; painted = ''; return;
         }
         if (source === painted && !backdrop.hidden) return;
-        const scale = 96 / Math.max(image.naturalWidth, image.naturalHeight);
+        const scale = Math.min(1, settings.edge / Math.max(image.naturalWidth, image.naturalHeight));
         backdrop.width = Math.max(1, Math.round(image.naturalWidth * scale));
         backdrop.height = Math.max(1, Math.round(image.naturalHeight * scale));
         try {
@@ -883,7 +909,7 @@ function setupBlurBackdrop(image, mediaContainer, enabled, doc = document,
     new Observer(update).observe(image, { attributes: true, attributeFilter: ['style', 'src'] });
     return backdrop;
 }
-setupBlurBackdrop(img, container, new URLSearchParams(location.search).get('blur') === '1');
+setupBlurBackdrop(img, container, parseBlurSettings(location.search));
 
 // Local patch: crossfade between photos (enable with ?fade=<milliseconds>, e.g. ?fade=1500).
 // The viewer clears the old photo before the next one loads, which left a black gap. A snapshot of
@@ -921,13 +947,14 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
         const backdrop = backdropOf();
         if (backdrop && !backdrop.hidden && backdrop.width) {
-            // Same look as the CSS (cover, 1.25x, blur 28px, brightness .55), drawn small then enlarged.
+            // Same look as the backdrop's CSS (cover, zoom, blur, brightness), drawn at quarter size then enlarged.
+            const look = backdrop.blurSettings || { amount: 28, dim: 0.55, zoom: 1.25 };
             const small = doc.createElement('canvas');
             small.width = Math.max(1, Math.round(w / 4)); small.height = Math.max(1, Math.round(h / 4));
             const sctx = small.getContext('2d');
-            const cover = Math.max(small.width / backdrop.width, small.height / backdrop.height) * 1.25;
+            const cover = Math.max(small.width / backdrop.width, small.height / backdrop.height) * look.zoom;
             const bw = backdrop.width * cover, bh = backdrop.height * cover;
-            if ('filter' in sctx) sctx.filter = 'blur(7px) brightness(.55)'; else sctx.globalAlpha = 0.55;
+            if ('filter' in sctx) sctx.filter = `blur(${look.amount / 4}px) brightness(${look.dim})`; else sctx.globalAlpha = look.dim;
             sctx.drawImage(backdrop, (small.width - bw) / 2, (small.height - bh) / 2, bw, bh);
             ctx.drawImage(small, 0, 0, w, h);
         }

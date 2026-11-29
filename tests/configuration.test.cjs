@@ -3926,6 +3926,44 @@ test('local patch: blur backdrop paints a small copy of a loaded photo and hides
     assert.equal(canvas.hidden, true);
 });
 
+test('local patch: parseBlurSettings picks soft or kiosk mode and an optional strength', async () => {
+    const app = await boot();
+    const parse = search => app.context.parseBlurSettings(search);
+    for (const off of ['', '?blur=0', '?blur=', '?blur=yes', '?other=1', '?bluramount=20']) assert.equal(parse(off), null, off);
+    const soft = parse('?blur=1');
+    assert.equal(soft.mode, 'soft'); assert.equal(soft.edge, 96); assert.equal(soft.amount, 28);
+    assert.equal(soft.dim, 0.55); assert.equal(soft.zoom, 1.25);
+    assert.equal(parse('?blur=soft').mode, 'soft');
+    const kiosk = parse('?album=Library&tv=1&blur=KIOSK');
+    assert.equal(kiosk.mode, 'kiosk'); assert.equal(kiosk.edge, 640); assert.equal(kiosk.amount, 10);
+    assert.ok(kiosk.dim > soft.dim, 'kiosk look is lighter');
+    assert.equal(parse('?blur=kiosk&bluramount=20').amount, 20);
+    assert.equal(parse('?blur=1&bluramount=0').amount, 0);
+    assert.equal(parse('?blur=kiosk&bluramount=500').amount, 100, 'capped at 100');
+    for (const bad of ['abc', '-5', '1.5', '', '1e2']) assert.equal(parse(`?blur=kiosk&bluramount=${bad}`).amount, 10, bad);
+    assert.ok(parse('?blur=kiosk&bluramount=100').zoom >= 1.5, 'zoom grows so the blur edge stays off screen');
+    assert.equal(parse('?blur=1&bluramount=10').zoom, 1.25, 'soft keeps its own zoom');
+});
+
+test('local patch: kiosk blur paints a larger copy and sets its own blur and darkness', async () => {
+    const app = await boot();
+    let observer = null;
+    const canvas = { hidden: false, style: {}, setAttribute() {}, getContext() { return { drawImage() {} }; } };
+    class Obs { constructor(cb) { observer = cb; } observe() {} }
+    const image = { style: { display: 'block' }, src: 'blob:a', currentSrc: 'blob:a', naturalWidth: 3000, naturalHeight: 4000 };
+    const settings = app.context.parseBlurSettings('?blur=kiosk&bluramount=14');
+    app.context.setupBlurBackdrop(image, { parentNode: { insertBefore() {} } }, settings, { createElement: () => canvas }, Obs);
+    assert.equal(canvas.blurSettings, settings);
+    assert.equal(canvas.style.filter, 'blur(14px) brightness(0.85)');
+    assert.equal(canvas.style.transform, `scale(${settings.zoom})`);
+    observer();
+    assert.equal(canvas.width, 480); assert.equal(canvas.height, 640);
+    // a source smaller than the target is not enlarged
+    Object.assign(image, { src: 'blob:b', currentSrc: 'blob:b', naturalWidth: 300, naturalHeight: 200 });
+    observer();
+    assert.equal(canvas.width, 300); assert.equal(canvas.height, 200);
+});
+
 test('local patch: ?blur=1 does not break startup', async () => {
     const app = await boot({ search: '?blur=1' });
     assert.equal(typeof app.context.setupBlurBackdrop, 'function');
