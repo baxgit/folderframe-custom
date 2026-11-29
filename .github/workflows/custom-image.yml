@@ -45,9 +45,9 @@ jobs:
         run: |
           IMAGE="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/folderframe-custom"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          cp custom/Dockerfile Dockerfile.custom
+          mkdir /tmp/ctx && cp app.js styles.css /tmp/ctx/
           docker build --platform linux/amd64 \
             --build-arg CUSTOM_REVISION="$SHA" \
-            -f Dockerfile.custom -t "$IMAGE:latest" -t "$IMAGE:${SHA::7}" .
+            -f custom/Dockerfile -t "$IMAGE:latest" -t "$IMAGE:${SHA::7}" /tmp/ctx
           docker push "$IMAGE:latest"
           docker push "$IMAGE:${SHA::7}"
