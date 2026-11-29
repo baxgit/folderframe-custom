@@ -3964,6 +3964,57 @@ test('local patch: kiosk blur paints a larger copy and sets its own blur and dar
     assert.equal(canvas.width, 300); assert.equal(canvas.height, 200);
 });
 
+test('local patch: parseClockSettings picks a corner and 12/24-hour time', async () => {
+    const app = await boot();
+    const parse = search => app.context.parseClockSettings(search);
+    for (const off of ['', '?clock=', '?clock=0', '?clock=middle', '?clock=constructor', '?clock=__proto__', '?clockfmt=12']) assert.equal(parse(off), null, off);
+    assert.equal(parse('?clock=1').corner, 'br');
+    for (const corner of ['br', 'bl', 'tr', 'tl']) assert.equal(parse(`?album=Library&tv=1&clock=${corner.toUpperCase()}`).corner, corner);
+    assert.equal(parse('?clock=tr').hour12, false);
+    assert.equal(parse('?clock=tr&clockfmt=12').hour12, true);
+    assert.equal(parse('?clock=tr&clockfmt=24').hour12, false);
+});
+
+test('local patch: formatClockTime gives 24-hour or 12-hour time', async () => {
+    const app = await boot();
+    const at = (h, m) => new Date(2026, 10, 29, h, m, 0);
+    assert.equal(app.context.formatClockTime(at(9, 5), false), '09:05');
+    assert.equal(app.context.formatClockTime(at(0, 7), false), '00:07');
+    assert.equal(app.context.formatClockTime(at(21, 30), false), '21:30');
+    assert.match(app.context.formatClockTime(at(21, 30), true), /^9:30\s?pm$/i);
+    assert.match(app.context.formatClockTime(at(0, 7), true), /^12:07\s?am$/i);
+});
+
+test('local patch: setupClock places the clock in its corner and refreshes at the next minute', async () => {
+    const app = await boot();
+    assert.equal(app.context.setupClock(null, {}), null);
+    assert.equal(app.context.setupClock({ corner: 'br', hour12: false }, null), null);
+    const made = [], timers = []; let current = new Date(2026, 10, 29, 9, 5, 40, 0);
+    const el = { style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+    const parent = { appendChild(child) { made.push(child); } };
+    const deps = { doc: { createElement: tag => { assert.equal(tag, 'div'); return el; } }, now: () => current,
+        setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; }, clearTimeout() {} };
+    const result = app.context.setupClock({ corner: 'tl', hour12: false }, parent, deps);
+    assert.equal(result, el); assert.equal(made[0], el);
+    assert.equal(el.id, 'frame-clock'); assert.equal(el.attrs['aria-hidden'], 'true');
+    assert.equal(el.textContent, '09:05');
+    assert.match(el.style.cssText, /top:2\.2vmin;left:2\.2vmin/);
+    assert.match(el.style.cssText, /pointer-events:none/);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 20 * 1000 + 50, 'wakes just after the next minute');
+    current = new Date(2026, 10, 29, 9, 6, 0, 30); timers[0].fn();
+    assert.equal(el.textContent, '09:06');
+    assert.equal(timers.length, 2);
+    const bottom = { style: {}, setAttribute() {} };
+    app.context.setupClock({ corner: 'br', hour12: true }, parent, { ...deps, doc: { createElement: () => bottom } });
+    assert.match(bottom.style.cssText, /bottom:2\.2vmin;right:2\.2vmin/);
+});
+
+test('local patch: ?clock=br does not break startup', async () => {
+    const app = await boot({ search: '?clock=br' });
+    assert.equal(typeof app.context.setupClock, 'function');
+});
+
 test('local patch: ?blur=1 does not break startup', async () => {
     const app = await boot({ search: '?blur=1' });
     assert.equal(typeof app.context.setupBlurBackdrop, 'function');

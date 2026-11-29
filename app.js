@@ -1009,6 +1009,53 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
     return ghost;
 }
 setupCrossfade(img, viewport, parseFadeMs(location.search));
+// Local patch: small clock over the photo (enable with ?clock=br, or tr / tl / bl for another corner;
+// ?clock=1 means bottom right; add &clockfmt=12 for 12-hour time, otherwise 24-hour). It shows the
+// time of the device running the browser, is not clickable, and updates once a minute.
+function parseClockSettings(search) {
+    const params = new URLSearchParams(search);
+    const corners = { '1': 'br', br: 'br', bl: 'bl', tr: 'tr', tl: 'tl' };
+    const raw = String(params.get('clock') ?? '').toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(corners, raw)) return null;
+    return { corner: corners[raw], hour12: params.get('clockfmt') === '12' };
+}
+function formatClockTime(date, hour12) {
+    return date.toLocaleTimeString('en-GB', hour12
+        ? { hour: 'numeric', minute: '2-digit', hour12: true }
+        : { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+function setupClock(settings, parentEl, deps = {}) {
+    if (!settings || !parentEl) return null;
+    const doc = deps.doc ?? document;
+    const now = deps.now ?? (() => new Date());
+    const later = deps.setTimeout ?? ((fn, delay) => setTimeout(fn, delay));
+    const cancel = deps.clearTimeout ?? (id => clearTimeout(id));
+    const el = doc.createElement('div');
+    el.id = 'frame-clock';
+    el.setAttribute('aria-hidden', 'true');
+    if (el.style) {
+        const edge = '2.2vmin';
+        el.style.cssText = 'position:absolute;z-index:5;pointer-events:none;user-select:none;' +
+            `${settings.corner[0] === 't' ? 'top' : 'bottom'}:${edge};${settings.corner[1] === 'l' ? 'left' : 'right'}:${edge};` +
+            'padding:.15em .7em;border-radius:999px;background:rgba(0,0,0,.38);color:rgba(255,255,255,.92);' +
+            'font:500 clamp(16px,3vmin,42px)/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;' +
+            'font-variant-numeric:tabular-nums;letter-spacing:.02em;text-shadow:0 1px 4px rgba(0,0,0,.7);';
+    }
+    parentEl.appendChild(el);
+    let timer = null;
+    const tick = () => {
+        const date = now();
+        el.textContent = formatClockTime(date, settings.hour12);
+        // wake just after the next minute starts
+        const wait = (60 - date.getSeconds()) * 1000 - date.getMilliseconds() + 50;
+        timer = later(tick, Math.max(1000, wait));
+    };
+    tick();
+    el.stopClock = () => { cancel(timer); timer = null; };
+    return el;
+}
+setupClock(parseClockSettings(location.search), viewport);
+
 const video = $('gallery-video');
 const mediaTitle = $('media-title');
 const mediaIndex = $('media-index');
