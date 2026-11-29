@@ -1,6 +1,20 @@
 // FolderFrame
 // Features: directory-backed albums, HEIC/HEIF handling, shuffle slideshow,
 // auto-rescan, TV/photo-frame mode, local preferences, and recursive folder browsing.
+//
+// ---------------------------------------------------------------------------------------------
+// LOCAL PATCHES - baxgit/folderframe-custom
+// This is upstream FolderFrame v0.10.1 plus the additions listed here. Every change is marked
+// "Local patch" so they are easy to find and re-apply when merging a newer upstream release:
+//     grep -n "Local patch" app.js
+// Options are URL parameters:
+//     blur=soft|kiosk   bluramount=<px>   fade=<ms>   clock=br|bl|tr|tl   clockfmt=12
+// Always on (no option):
+//     - hide the .mov clip of an iPhone Live Photo when a still with the same name exists
+//     - show HEIC photos from the server-made WebP copy (needs FOLDERFRAME_THUMBNAIL_SIZE ~2048)
+//     - show the "Loading image..." note only after a delay, and never in TV mode
+// See CUSTOM.md for what each one does and how the image is built.
+// ---------------------------------------------------------------------------------------------
 
 const settingsApi = window.FolderFrameSettings;
 const resilience = window.FolderFrameResilience;
@@ -879,33 +893,48 @@ function parseBlurSettings(search) {
 }
 function setupBlurBackdrop(image, mediaContainer, enabled, doc = document,
     Observer = typeof MutationObserver === 'function' ? MutationObserver : null) {
+    // `enabled` is a settings object from parseBlurSettings(), or plain true for the soft look.
+    // Returns null (and changes nothing on the page) when blur is not requested or not supported.
     const settings = enabled && typeof enabled === 'object' ? enabled : enabled ? { mode: 'soft', ...BLUR_PRESETS.soft } : null;
     if (!settings || !Observer || !mediaContainer || !mediaContainer.parentNode) return null;
+    // A canvas, not a second <img>: it reuses the photo the viewer has already decoded, so nothing is
+    // downloaded twice and HEIC photos converted in the browser work too.
     const backdrop = doc.createElement('canvas');
     backdrop.id = 'blur-backdrop';
     backdrop.setAttribute('aria-hidden', 'true');
     backdrop.hidden = true;
+    // Kept on the element so the crossfade snapshot (setupCrossfade) can paint the same look.
     backdrop.blurSettings = settings;
+    // Inline style overrides the "soft" defaults in styles.css, so each mode sets its own blur,
+    // darkness and zoom (and ?bluramount) without needing a different stylesheet.
     if (backdrop.style) {
         backdrop.style.filter = `blur(${settings.amount}px) brightness(${settings.dim})`;
         backdrop.style.transform = `scale(${settings.zoom})`;
     }
+    // Inserted just before the photo container; z-index -1 (styles.css) keeps it underneath the photo.
     mediaContainer.parentNode.insertBefore(backdrop, mediaContainer);
     let painted = '';
+    // Repaint whenever the displayed photo changes. The backdrop hides itself for videos, errors and
+    // while no photo is shown; `painted` stops the same photo being redrawn on every style change.
     const update = () => {
         const source = image.currentSrc || image.src;
         if (image.style.display !== 'block' || !source || !image.naturalWidth || !image.naturalHeight) {
             backdrop.hidden = true; painted = ''; return;
         }
         if (source === painted && !backdrop.hidden) return;
+        // Draw a reduced copy (never enlarged): the blur hides the lost detail and a small canvas is
+        // cheap, which matters on a Raspberry Pi.
         const scale = Math.min(1, settings.edge / Math.max(image.naturalWidth, image.naturalHeight));
         backdrop.width = Math.max(1, Math.round(image.naturalWidth * scale));
         backdrop.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        // drawImage can throw for an image the canvas refuses to read; the photo then simply shows
+        // without a backdrop.
         try {
             backdrop.getContext('2d').drawImage(image, 0, 0, backdrop.width, backdrop.height);
             backdrop.hidden = false; painted = source;
         } catch { backdrop.hidden = true; painted = ''; }
     };
+    // The viewer swaps photos by changing the <img>'s src and display style, so watch those.
     new Observer(update).observe(image, { attributes: true, attributeFilter: ['style', 'src'] });
     return backdrop;
 }
@@ -928,16 +957,22 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
     const backdropOf = deps.backdrop ?? (() => doc.getElementById('blur-backdrop'));
     const later = deps.setTimeout ?? ((fn, delay) => setTimeout(fn, delay));
     const cancel = deps.clearTimeout ?? (id => clearTimeout(id));
+    // Off unless ?fade=<ms> is given and the browser supports MutationObserver and the Web Animations API.
     if (!ms || !Observer || !viewportEl || typeof image.animate !== 'function') return null;
 
+    // The "ghost" is a canvas showing a snapshot of the previous photo. It sits at the bottom of the
+    // viewport (z-index -1, see styles.css), so the new photo and its backdrop fade in above it.
     const ghost = doc.createElement('canvas');
     ghost.id = 'fade-ghost';
     ghost.setAttribute('aria-hidden', 'true');
     ghost.hidden = true;
     viewportEl.insertBefore(ghost, viewportEl.firstChild);
+    // Off-screen canvas holding the latest snapshot of the whole viewport (backdrop plus photo).
     const snap = doc.createElement('canvas');
     let lastShown = '', snapKey = '', ghostAnimation = null, ghostTimer = null, snapTimer = null;
 
+    // Snapshot the viewport as it looks now: black, then the blurred backdrop (if any), then the photo
+    // at its on-screen position. Capped at 1920px wide so it stays cheap on small hardware.
     const drawFrame = deps.drawFrame ?? (() => {
         const rect = viewportEl.getBoundingClientRect();
         const scale = Math.min(1, 1920 / Math.max(1, rect.width));
@@ -969,6 +1004,7 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
         ctx.drawImage(image, x, y, bw, bh);
     });
 
+    // hideGhost / showGhost remove or display the snapshot of the previous photo.
     const hideGhost = () => {
         if (ghostAnimation) { ghostAnimation.onfinish = null; ghostAnimation.cancel?.(); ghostAnimation = null; }
         cancel(ghostTimer);
@@ -982,11 +1018,17 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
         ghostTimer = later(hideGhost, 8000); // never leave a stale frame if the next item is a video or the viewer closes
     };
 
+    // Runs whenever the displayed photo changes. In order:
+    //  1. if the old photo has just gone, put its snapshot on screen so there is no black gap;
+    //  2. fade the new photo and its backdrop in over `ms`;
+    //  3. fade the snapshot out, holding it fully visible for the first 60% so the swap never shows black;
+    //  4. 60 ms later (once the new photo has painted) take a fresh snapshot ready for the next change.
     new Observer(() => {
         const shown = image.style.display === 'block' ? (image.currentSrc || image.src) : '';
         if (shown === lastShown) return;
         const previous = lastShown;
         lastShown = shown;
+        // Respect the system "reduce motion" setting: no fading at all.
         if (reducedMotion()) { hideGhost(); return; }
         if (previous && snapKey === previous && ghost.hidden) showGhost(); // old photo is gone: keep its frame on screen
         if (!shown) return;
@@ -1033,6 +1075,8 @@ function setupClock(settings, parentEl, deps = {}) {
     const el = doc.createElement('div');
     el.id = 'frame-clock';
     el.setAttribute('aria-hidden', 'true');
+    // Styled inline so only app.js needs replacing. A dark translucent pill plus a text shadow keeps the
+    // time readable on both light and dark photos; the font scales with the screen (vmin units).
     if (el.style) {
         const edge = '2.2vmin';
         el.style.cssText = 'position:absolute;z-index:5;pointer-events:none;user-select:none;' +
@@ -1041,6 +1085,7 @@ function setupClock(settings, parentEl, deps = {}) {
             'font:500 clamp(16px,3vmin,42px)/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;' +
             'font-variant-numeric:tabular-nums;letter-spacing:.02em;text-shadow:0 1px 4px rgba(0,0,0,.7);';
     }
+    // Added inside #media-viewport (z-index 5) so it sits over the photo and still shows in browser fullscreen.
     parentEl.appendChild(el);
     let timer = null;
     const tick = () => {
@@ -1051,6 +1096,7 @@ function setupClock(settings, parentEl, deps = {}) {
         timer = later(tick, Math.max(1000, wait));
     };
     tick();
+    // Lets a caller stop the once-a-minute updates (used by tests).
     el.stopClock = () => { cancel(timer); timer = null; };
     return el;
 }
@@ -1911,7 +1957,8 @@ async function scanDirectory(folder = currentFolder, options = {}) {
 
     // Local patch: hide the .mov motion clip of an iPhone Live Photo when a still
     // image with the same base name sits in the same folder (IMG_1234.HEIC + IMG_1234.MOV).
-    // Stand-alone videos are left alone.
+    // Stand-alone videos are left alone. Upstream lists both files as separate items; this runs
+    // after the folder's ignore rules so an ignored folder stays empty.
     const stillBaseNames = new Set();
     for (const name of files) {
         if (isImageFile(name)) stillBaseNames.add(name.replace(/\.[^.]+$/, '').toLowerCase());
@@ -2720,6 +2767,8 @@ function setScanProgressBar(percent) {
 // Local patch: the "Loading image..." note used to flash up for every photo. It now only appears when a
 // load is still running after MEDIA_LOADING_NOTE_DELAY_MS, and never in TV mode (a photo frame has no
 // one to read it). aria-busy and the text itself are still set immediately.
+// This replaces upstream's version, which showed the note at once:
+//     $('media-loading').hidden = !text || !controlsEnabled;
 let MEDIA_LOADING_NOTE_DELAY_MS = 2500;
 let mediaLoadingNoteTimer = null;
 function setMediaLoading(text = '') {
@@ -3638,6 +3687,8 @@ function showMedia(index, { preservePhotoInfo = false } = {}) {
         };
 
         // Actual native loading is the capability test, including HEIC/HEIF.
+        // Local patch: upstream called queueNativeImageSource(img, filepath, ...) directly. It is wrapped
+        // in startNativeLoad() so the source can be either the WebP copy or the original file.
         const startNativeLoad = source => queueNativeImageSource(img, source, session.controller.signal, {
             priority: NATIVE_IMAGE_PRIORITY.viewer, onStart: watch
         });

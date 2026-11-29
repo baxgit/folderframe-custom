@@ -27,10 +27,12 @@ button, select { font: inherit; }
 button, select, .media-error-actions a { touch-action:manipulation; }
 #gallery-wrapper { position:relative; width:100%; height:100%; display:flex; flex-direction:column; justify-content:space-between; }
 #media-viewport { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#000; z-index:1; }
-/* Local patch: blurred backdrop for photos that do not fill the screen (?blur=1) */
+/* Local patch: blurred backdrop behind photos that do not fill the screen (?blur=soft|kiosk). These are the
+   "soft" defaults only; app.js sets filter and transform inline for each mode (and ?bluramount), which override them. */
 #blur-backdrop { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:-1; pointer-events:none; filter:blur(28px) brightness(.55); transform:scale(1.25); }
 #blur-backdrop[hidden] { display:none; }
-/* Local patch: previous-photo snapshot for the crossfade (?fade=<ms>) */
+/* Local patch: snapshot of the previous photo for the crossfade (?fade=<ms>); app.js shows, fades and hides it.
+   z-index -1 keeps it under the new photo. */
 #fade-ghost { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
 #fade-ghost[hidden] { display:none; }
 #media-container { display:flex; align-items:center; justify-content:center; width:100%; height:100%; transform-origin:center center; will-change:transform; }

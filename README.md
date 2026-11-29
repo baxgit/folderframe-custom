@@ -1,3 +1,8 @@
+> **This is a custom build of FolderFrame** (`baxgit/folderframe-custom`). It adds Live Photo handling, blurred
+> photo backgrounds (`blur=soft|kiosk`), a crossfade (`fade=`), a corner clock (`clock=`), faster HEIC display and a
+> quieter loading note. See **[CUSTOM.md](CUSTOM.md)** for the extra features and how to run it.
+> The rest of this README is the upstream project's, and still applies.
+
 <h1>
   <a href="https://www.folderframe.com/">
     <picture>
