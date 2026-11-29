@@ -4,7 +4,7 @@
 # Then change the photos path below to your real Frame folder.
 services:
   folderframe:
-    image: ghcr.io/OWNER/folderframe-custom:latest      # replace OWNER with your GitHub username (lower case)
+    image: ghcr.io/baxgit/folderframe-custom:latest
     container_name: folderframe
     restart: unless-stopped
     ports:
