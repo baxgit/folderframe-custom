@@ -1,0 +1,32 @@
+# FolderFrame (custom build) for Synology Container Manager.
+# Create these folders in File Station first (shared folder "docker"):
+#   /volume1/docker/folderframe/config   (thumbnails and app data)
+# Then change the photos path below to your real Frame folder.
+services:
+  folderframe:
+    image: ghcr.io/OWNER/folderframe-custom:latest      # replace OWNER with your GitHub username (lower case)
+    container_name: folderframe
+    restart: unless-stopped
+    ports:
+      - "8088:8080"
+    volumes:
+      - type: bind
+        source: /volume1/photo/Frame        # <- your Frame folder
+        target: /media/Library
+        read_only: true
+      - type: bind
+        source: /volume1/docker/folderframe/config
+        target: /config
+    environment:
+      FOLDERFRAME_VIDEO_TRANSCODE: "false"
+      FOLDERFRAME_VIDEO_THUMBNAILS: "false"
+      FOLDERFRAME_THUMBNAILS: "true"
+      FOLDERFRAME_THUMBNAIL_SIZE: "2048"
+      FOLDERFRAME_MANIFEST: "false"
+      FOLDERFRAME_MANUAL_REFRESH: "false"
+      FOLDERFRAME_THUMBNAIL_INTERVAL: "60"
+      FOLDERFRAME_GALLERY_REFRESH_INTERVAL: "60"
+      FOLDERFRAME_EMBED_REFRESH_INTERVAL: "60"
+      FOLDERFRAME_SLIDESHOW_INTERVAL: "10"
+      FOLDERFRAME_SHUFFLE: "true"
+      FOLDERFRAME_IMAGE_MODE: "fit"

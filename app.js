@@ -853,6 +853,135 @@ const $ = (id) => document.getElementById(id);
 const viewport = $('media-viewport');
 const container = $('media-container');
 const img = $('gallery-image');
+
+// Local patch: blurred backdrop behind photos that do not fill the screen (enable with ?blur=1).
+// The photo is drawn into a tiny canvas (no second download, works for converted HEIC) that CSS
+// scales up and blurs behind the normal image. It is hidden for videos and while loading.
+function setupBlurBackdrop(image, mediaContainer, enabled, doc = document,
+    Observer = typeof MutationObserver === 'function' ? MutationObserver : null) {
+    if (!enabled || !Observer || !mediaContainer || !mediaContainer.parentNode) return null;
+    const backdrop = doc.createElement('canvas');
+    backdrop.id = 'blur-backdrop';
+    backdrop.setAttribute('aria-hidden', 'true');
+    backdrop.hidden = true;
+    mediaContainer.parentNode.insertBefore(backdrop, mediaContainer);
+    let painted = '';
+    const update = () => {
+        const source = image.currentSrc || image.src;
+        if (image.style.display !== 'block' || !source || !image.naturalWidth || !image.naturalHeight) {
+            backdrop.hidden = true; painted = ''; return;
+        }
+        if (source === painted && !backdrop.hidden) return;
+        const scale = 96 / Math.max(image.naturalWidth, image.naturalHeight);
+        backdrop.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        backdrop.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        try {
+            backdrop.getContext('2d').drawImage(image, 0, 0, backdrop.width, backdrop.height);
+            backdrop.hidden = false; painted = source;
+        } catch { backdrop.hidden = true; painted = ''; }
+    };
+    new Observer(update).observe(image, { attributes: true, attributeFilter: ['style', 'src'] });
+    return backdrop;
+}
+setupBlurBackdrop(img, container, new URLSearchParams(location.search).get('blur') === '1');
+
+// Local patch: crossfade between photos (enable with ?fade=<milliseconds>, e.g. ?fade=1500).
+// The viewer clears the old photo before the next one loads, which left a black gap. A snapshot of
+// each photo is kept; when the photo is removed the snapshot is shown in its place and fades out
+// underneath while the new photo (and its blurred backdrop) fades in. Uses the Web Animations API
+// so every change animates, even a cached photo that swaps within one frame.
+function parseFadeMs(search) {
+    const raw = new URLSearchParams(search).get('fade');
+    if (raw === null || !/^\d{1,5}$/.test(raw)) return 0;
+    return Math.min(Number(raw), 10000);
+}
+function setupCrossfade(image, viewportEl, ms, deps = {}) {
+    const doc = deps.doc ?? document;
+    const Observer = deps.Observer === undefined ? (typeof MutationObserver === 'function' ? MutationObserver : null) : deps.Observer;
+    const reducedMotion = deps.reducedMotion ?? (() => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const backdropOf = deps.backdrop ?? (() => doc.getElementById('blur-backdrop'));
+    const later = deps.setTimeout ?? ((fn, delay) => setTimeout(fn, delay));
+    const cancel = deps.clearTimeout ?? (id => clearTimeout(id));
+    if (!ms || !Observer || !viewportEl || typeof image.animate !== 'function') return null;
+
+    const ghost = doc.createElement('canvas');
+    ghost.id = 'fade-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.hidden = true;
+    viewportEl.insertBefore(ghost, viewportEl.firstChild);
+    const snap = doc.createElement('canvas');
+    let lastShown = '', snapKey = '', ghostAnimation = null, ghostTimer = null, snapTimer = null;
+
+    const drawFrame = deps.drawFrame ?? (() => {
+        const rect = viewportEl.getBoundingClientRect();
+        const scale = Math.min(1, 1920 / Math.max(1, rect.width));
+        const w = Math.max(1, Math.round(rect.width * scale)), h = Math.max(1, Math.round(rect.height * scale));
+        snap.width = w; snap.height = h;
+        const ctx = snap.getContext('2d');
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+        const backdrop = backdropOf();
+        if (backdrop && !backdrop.hidden && backdrop.width) {
+            // Same look as the CSS (cover, 1.25x, blur 28px, brightness .55), drawn small then enlarged.
+            const small = doc.createElement('canvas');
+            small.width = Math.max(1, Math.round(w / 4)); small.height = Math.max(1, Math.round(h / 4));
+            const sctx = small.getContext('2d');
+            const cover = Math.max(small.width / backdrop.width, small.height / backdrop.height) * 1.25;
+            const bw = backdrop.width * cover, bh = backdrop.height * cover;
+            if ('filter' in sctx) sctx.filter = 'blur(7px) brightness(.55)'; else sctx.globalAlpha = 0.55;
+            sctx.drawImage(backdrop, (small.width - bw) / 2, (small.height - bh) / 2, bw, bh);
+            ctx.drawImage(small, 0, 0, w, h);
+        }
+        const box = image.getBoundingClientRect();
+        let x = (box.left - rect.left) * scale, y = (box.top - rect.top) * scale;
+        let bw = box.width * scale, bh = box.height * scale;
+        if (getComputedStyle(image).objectFit === 'contain') {
+            const fit = Math.min(bw / image.naturalWidth, bh / image.naturalHeight);
+            const dw = image.naturalWidth * fit, dh = image.naturalHeight * fit;
+            x += (bw - dw) / 2; y += (bh - dh) / 2; bw = dw; bh = dh;
+        }
+        ctx.drawImage(image, x, y, bw, bh);
+    });
+
+    const hideGhost = () => {
+        if (ghostAnimation) { ghostAnimation.onfinish = null; ghostAnimation.cancel?.(); ghostAnimation = null; }
+        cancel(ghostTimer);
+        ghost.hidden = true;
+    };
+    const showGhost = () => {
+        hideGhost();
+        ghost.width = snap.width; ghost.height = snap.height;
+        ghost.getContext('2d').drawImage(snap, 0, 0);
+        ghost.hidden = false;
+        ghostTimer = later(hideGhost, 8000); // never leave a stale frame if the next item is a video or the viewer closes
+    };
+
+    new Observer(() => {
+        const shown = image.style.display === 'block' ? (image.currentSrc || image.src) : '';
+        if (shown === lastShown) return;
+        const previous = lastShown;
+        lastShown = shown;
+        if (reducedMotion()) { hideGhost(); return; }
+        if (previous && snapKey === previous && ghost.hidden) showGhost(); // old photo is gone: keep its frame on screen
+        if (!shown) return;
+        for (const target of [image, backdropOf()]) {
+            if (target && !target.hidden && typeof target.animate === 'function') {
+                target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: 'ease-out' });
+            }
+        }
+        if (!ghost.hidden) {
+            ghostAnimation = ghost.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.6 }, { opacity: 0, offset: 1 }],
+                { duration: ms, easing: 'linear', fill: 'forwards' });
+            ghostAnimation.onfinish = hideGhost;
+        }
+        cancel(snapTimer);
+        snapTimer = later(() => {
+            if (lastShown !== shown) return;
+            try { drawFrame(); snapKey = shown; } catch { snapKey = ''; }
+        }, 60);
+    }).observe(image, { attributes: true, attributeFilter: ['style', 'src'] });
+    return ghost;
+}
+setupCrossfade(img, viewport, parseFadeMs(location.search));
 const video = $('gallery-video');
 const mediaTitle = $('media-title');
 const mediaIndex = $('media-index');
@@ -1614,6 +1743,29 @@ async function decodeHeic(blob) {
     const decoder = await loadHeicDecoder();
     return decoder({ blob, type: 'image/jpeg', quality: 0.92 });
 }
+// Local patch: show HEIC photos from the server-made WebP copy when it is large enough.
+// Browsers on Linux cannot display HEIC, so the original would be downloaded and converted in the
+// browser (3MB decoder, several seconds). The server already writes a WebP copy for each photo
+// (set FOLDERFRAME_THUMBNAIL_SIZE to about 2048). Returns that URL, or null to use the original route.
+function loadImageEdge(url, signal) {
+    return new Promise(resolve => {
+        const probe = new Image();
+        const finish = edge => { probe.onload = probe.onerror = null; resolve(edge); };
+        probe.onload = () => finish(Math.max(probe.naturalWidth, probe.naturalHeight));
+        probe.onerror = () => finish(0);
+        signal?.addEventListener('abort', () => { probe.src = ''; finish(0); }, { once: true });
+        probe.src = url;
+    });
+}
+async function heicDisplaySource(filepath, signal, deps = {}) {
+    const url = (deps.thumbnailUrl ?? persistentThumbnailUrl)(filepath);
+    if (!url) return null;
+    const wanted = deps.wantedEdge ?? Math.min(1600, Math.max(window.innerWidth || 0, window.innerHeight || 0, 1));
+    try {
+        const edge = await (deps.loadEdge ?? loadImageEdge)(url, signal);
+        return edge >= wanted ? url : null;
+    } catch { return null; }
+}
 function getImagePool() {
     if (!specialImagePool) specialImagePool = resilience.createImagePool({
         // Permit HTTP-cache reuse of bytes requested by the native image attempt.
@@ -1682,6 +1834,19 @@ async function scanDirectory(folder = currentFolder, options = {}) {
     }
 
     if (ignored) { files.clear(); folders.clear(); }
+
+    // Local patch: hide the .mov motion clip of an iPhone Live Photo when a still
+    // image with the same base name sits in the same folder (IMG_1234.HEIC + IMG_1234.MOV).
+    // Stand-alone videos are left alone.
+    const stillBaseNames = new Set();
+    for (const name of files) {
+        if (isImageFile(name)) stillBaseNames.add(name.replace(/\.[^.]+$/, '').toLowerCase());
+    }
+    for (const name of Array.from(files)) {
+        if (/\.mov$/i.test(name) && stillBaseNames.has(name.replace(/\.[^.]+$/, '').toLowerCase())) {
+            files.delete(name);
+        }
+    }
 
     const filePaths = Array.from(files)
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
@@ -3337,6 +3502,7 @@ function showMedia(index, { preservePhotoInfo = false } = {}) {
         };
         img.onerror = async () => {
             if (!isCurrent()) return;
+            if (session.heicPreflight) return; // Local patch: ignore the stray error from clearing src while the WebP copy is checked
             if (isHeicFile(filepath)) {
                 if (session.heicFallbackAttempted) return showMediaError('heic', filepath);
                 session.heicFallbackAttempted = true;
@@ -3385,9 +3551,16 @@ function showMedia(index, { preservePhotoInfo = false } = {}) {
         };
 
         // Actual native loading is the capability test, including HEIC/HEIF.
-        queueNativeImageSource(img, filepath, session.controller.signal, {
+        const startNativeLoad = source => queueNativeImageSource(img, source, session.controller.signal, {
             priority: NATIVE_IMAGE_PRIORITY.viewer, onStart: watch
         });
+        if (isHeicFile(filepath) && persistentThumbnailUrl(filepath)) {
+            // Local patch: prefer the large WebP copy; any failure falls back to the normal HEIC route.
+            // (With no thumbnail configured nothing changes: the original loads immediately.)
+            session.heicPreflight = true;
+            heicDisplaySource(filepath, session.controller.signal)
+                .then(copy => { session.heicPreflight = false; if (isCurrent()) startNativeLoad(copy || filepath); });
+        } else startNativeLoad(filepath);
     } else {
         playVideoSource(filepath);
     }

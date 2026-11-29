@@ -1,0 +1,11 @@
+# Custom FolderFrame image: the stock published image with our patched viewer files laid over it.
+# Only app.js and styles.css differ from upstream; everything else (Caddy, thumbnail worker, HEIC
+# conversion) is the unmodified upstream image, pinned by digest so builds are reproducible.
+#
+# To move to a newer upstream release: merge upstream into this branch, then change UPSTREAM_IMAGE
+# to that release's digest (docker buildx imagetools inspect thegrog/folderframe:<tag>).
+ARG UPSTREAM_IMAGE=thegrog/folderframe@sha256:fbff6dfd2c3ee94d2754a001549ef84db4f0905311dfefb9927d028945711c55
+FROM ${UPSTREAM_IMAGE}
+ARG CUSTOM_REVISION=""
+LABEL io.folderframe.custom-revision="$CUSTOM_REVISION"
+COPY app.js styles.css /srv/app/

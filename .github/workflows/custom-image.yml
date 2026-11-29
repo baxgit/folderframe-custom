@@ -1,0 +1,53 @@
+name: Build custom image
+
+# Builds the patched FolderFrame image and publishes it to GitHub Container Registry.
+# Runs on every push to the custom branch, and can be started by hand from the Actions tab.
+on:
+  push:
+    branches: [custom]
+    paths:
+      - app.js
+      - styles.css
+      - custom/Dockerfile
+      - .github/workflows/custom-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Syntax check and tests
+        run: |
+          node --check app.js
+          node --test tests/configuration.test.cjs
+          node --test tests/resilience.test.cjs
+          node --test tests/about.test.cjs
+      - name: Build and push (linux/amd64, for the NAS)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          IMAGE="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/folderframe-custom"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          cp custom/Dockerfile Dockerfile.custom
+          docker build --platform linux/amd64 \
+            --build-arg CUSTOM_REVISION="$SHA" \
+            -f Dockerfile.custom -t "$IMAGE:latest" -t "$IMAGE:${SHA::7}" .
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${SHA::7}"

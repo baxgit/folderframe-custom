@@ -486,8 +486,10 @@ test('HEIC grid uses generated thumbnails without conversion and cleans up offsc
     assert.equal(target.resourceActive, false);
     observer.callback([{ target, isIntersecting: true }]);
     await Promise.resolve();
+    app.context.heicDisplaySource = async () => null; // local patch: no large WebP copy available -> original HEIC route
     vm.runInContext('enterFullScreenViewer(0)', app.context);
     assert.equal(conversions, 0, 'opening the viewer first tries native HEIC');
+    await new Promise(resolve => setImmediate(resolve)); // let the WebP-copy check finish
     await app.get('gallery-image').onerror();
     assert.equal(conversions, 1, 'native failure still performs viewer HEIC conversion');
     assert.equal(observer.disconnected, true);
@@ -3830,4 +3832,193 @@ test('About suspends viewer playback, blocks shortcuts, and preserves Photo Info
     hooks.onClose();
     assert.equal(app.state().slideshowPlaying, true);
     assert.equal(app.get('photo-info-panel').hidden, false);
+});
+
+test('local patch: hides a .mov that shares a base name with a still image in the same folder', async () => {
+    const app = await boot();
+    const hrefs = ['IMG_0001.HEIC', 'IMG_0001.MOV', 'IMG_0002.heic', 'IMG_0002.mov', 'IMG_0003.JPG', 'IMG_0003.MOV',
+        'holiday.mov', 'IMG_0004.mp4', 'IMG_0004.heic', 'IMG_0005_Original_HEVC.MOV', 'IMG_0005.HEIC', 'Nested/'];
+    app.context.DOMParser = class { parseFromString() {
+        return { querySelectorAll: () => hrefs.map(href => ({ getAttribute: () => href })) };
+    } };
+    const listing = await vm.runInContext("scanDirectory('Family', { bypassCache: true })", app.context);
+    const names = Array.from(listing.filePaths, p => decodeURIComponent(p.split('/').pop())).sort();
+    assert.deepEqual(names, ['IMG_0001.HEIC', 'IMG_0002.heic', 'IMG_0003.JPG', 'IMG_0004.heic', 'IMG_0004.mp4',
+        'IMG_0005.HEIC', 'IMG_0005_Original_HEVC.MOV', 'holiday.mov'].sort());
+});
+
+test('local patch: blur backdrop is off unless enabled and needs an observer and a parent', async () => {
+    const app = await boot();
+    const fake = () => ({ style: {}, src: '', currentSrc: '' });
+    const host = { parentNode: { insertBefore() { throw new Error('should not insert'); } } };
+    class Obs { constructor() { throw new Error('should not observe'); } }
+    const run = (enabled, container, Observer) =>
+        app.context.setupBlurBackdrop(fake(), container, enabled, { createElement() { throw new Error('no canvas'); } }, Observer);
+    assert.equal(run(false, host, Obs), null);
+    assert.equal(run(true, host, null), null);
+    assert.equal(run(true, { parentNode: null }, Obs), null);
+});
+
+test('local patch: blur backdrop paints a small copy of a loaded photo and hides otherwise', async () => {
+    const app = await boot();
+    const draws = [];
+    let inserted = null, observer = null;
+    const canvas = { hidden: false, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; },
+        getContext() { return { drawImage: (...args) => { if (canvas.fail) throw new Error('tainted'); draws.push(args.slice(1)); } }; } };
+    const container = { parentNode: { insertBefore(el, ref) { inserted = [el, ref]; } } };
+    class Obs { constructor(cb) { observer = cb; } observe(target, opts) { this.opts = opts; } }
+    const image = { style: { display: 'none' }, src: '', currentSrc: '', naturalWidth: 0, naturalHeight: 0 };
+    const result = app.context.setupBlurBackdrop(image, container, true, { createElement: tag => { assert.equal(tag, 'canvas'); return canvas; } }, Obs);
+    assert.equal(result, canvas);
+    assert.equal(canvas.id, 'blur-backdrop');
+    assert.equal(canvas.attrs['aria-hidden'], 'true');
+    assert.equal(inserted[0], canvas);
+    assert.equal(inserted[1], container, 'inserted behind the media container');
+    assert.equal(canvas.hidden, true, 'hidden until a photo is shown');
+
+    // portrait photo finishes loading
+    Object.assign(image, { src: 'blob:a', currentSrc: 'blob:a', naturalWidth: 3000, naturalHeight: 4000 });
+    image.style.display = 'block'; observer();
+    assert.equal(canvas.hidden, false);
+    assert.equal(canvas.width, 72); assert.equal(canvas.height, 96);
+    assert.equal(draws.length, 1);
+
+    // zoom/pan style changes on the same photo do not repaint
+    observer(); observer();
+    assert.equal(draws.length, 1);
+
+    // loading the next photo hides it, then it repaints for the new one
+    image.style.display = 'none'; image.src = ''; image.currentSrc = ''; observer();
+    assert.equal(canvas.hidden, true);
+    Object.assign(image, { src: 'blob:b', currentSrc: 'blob:b', naturalWidth: 4000, naturalHeight: 3000 });
+    image.style.display = 'block'; observer();
+    assert.equal(canvas.hidden, false);
+    assert.equal(canvas.width, 96); assert.equal(canvas.height, 72);
+    assert.equal(draws.length, 2);
+
+    // a drawing failure hides the backdrop instead of breaking the viewer
+    image.style.display = 'none'; observer();
+    canvas.fail = true;
+    image.style.display = 'block'; observer();
+    assert.equal(canvas.hidden, true);
+});
+
+test('local patch: ?blur=1 does not break startup', async () => {
+    const app = await boot({ search: '?blur=1' });
+    assert.equal(typeof app.context.setupBlurBackdrop, 'function');
+});
+
+test('local patch: parseFadeMs accepts whole milliseconds and ignores bad values', async () => {
+    const app = await boot();
+    const ms = search => app.context.parseFadeMs(search);
+    assert.equal(ms('?fade=1200'), 1200);
+    assert.equal(ms('?album=Library&tv=1&fade=800&blur=1'), 800);
+    assert.equal(ms('?fade=99999'), 10000, 'capped at 10 seconds');
+    assert.equal(ms('?fade=0'), 0);
+    for (const bad of ['', '?fade=', '?fade=abc', '?fade=-5', '?fade=1.5', '?fade=1e3', '?fade=123456', '?other=1']) {
+        assert.equal(ms(bad), 0, bad);
+    }
+});
+
+test('local patch: setupCrossfade keeps the old frame on screen and fades it out under the new photo', async () => {
+    const app = await boot();
+    const log = [];
+    const canvas = name => ({ name, hidden: false, attrs: {}, width: 0, height: 0, setAttribute(k, v) { this.attrs[k] = v; },
+        getContext() { return { drawImage: (...a) => log.push(['draw', name, a[0]?.name ?? '?']) }; },
+        animate(frames, options) {
+            const animation = { name, frames: JSON.parse(JSON.stringify(frames)), options: { ...options }, onfinish: null, cancelled: false,
+                cancel() { this.cancelled = true; } };
+            log.push(['animate', name, animation]); this.last = animation; return animation;
+        } });
+    const made = [];
+    const doc = { createElement: () => { const c = canvas('canvas' + made.length); made.push(c); return c; } };
+    const inserted = [];
+    const viewportEl = { firstChild: { name: 'first' }, insertBefore(el, ref) { inserted.push([el, ref]); } };
+    const image = Object.assign(canvas('image'), { style: { display: 'none' }, src: '', currentSrc: '' });
+    const backdrop = canvas('backdrop');
+    let observer = null; class Obs { constructor(cb) { observer = cb; } observe() {} }
+    const timers = []; let reduced = false;
+    const deps = { doc, Observer: Obs, reducedMotion: () => reduced, backdrop: () => backdrop,
+        setTimeout: (fn, ms) => { timers.push({ fn, ms, live: true }); return timers.length - 1; },
+        clearTimeout: id => { if (timers[id]) timers[id].live = false; },
+        drawFrame: () => { log.push(['snapshot']); } };
+    const runTimers = ms => timers.filter(t => t.live && t.ms === ms).forEach(t => { t.live = false; t.fn(); });
+
+    assert.equal(app.context.setupCrossfade(image, viewportEl, 0, deps), null, 'off when ms is 0');
+    assert.equal(app.context.setupCrossfade(image, null, 1500, deps), null, 'off without a viewport');
+    assert.equal(app.context.setupCrossfade(image, viewportEl, 1500, { ...deps, Observer: null }), null, 'off without an observer');
+    made.length = 0; inserted.length = 0;
+    const ghost = app.context.setupCrossfade(image, viewportEl, 1500, deps);
+    assert.equal(ghost.id, 'fade-ghost'); assert.equal(ghost.hidden, true);
+    assert.equal(inserted[0][0], ghost); assert.equal(inserted[0][1], viewportEl.firstChild, 'ghost sits at the very back');
+    const show = src => { Object.assign(image, { src, currentSrc: src }); image.style.display = 'block'; observer(); };
+    const hide = () => { image.style.display = 'none'; image.src = ''; image.currentSrc = ''; observer(); };
+    const animations = who => log.filter(e => e[0] === 'animate' && e[1] === who).map(e => e[2]);
+
+    // first photo: fades in, no ghost (nothing before it), snapshot taken after 60ms
+    show('blob:a');
+    assert.equal(animations('image').length, 1); assert.equal(animations('backdrop').length, 1);
+    assert.equal(ghost.hidden, true);
+    runTimers(60);
+    assert.equal(log.filter(e => e[0] === 'snapshot').length, 1);
+
+    // photo removed: the snapshot is shown immediately so there is no black gap
+    hide();
+    assert.equal(ghost.hidden, false);
+    // next photo loads: it fades in while the ghost holds then fades out
+    show('blob:b');
+    assert.equal(animations('image').length, 2);
+    const g = animations('canvas0')[0];
+    assert.deepEqual(g.frames.map(f => [f.opacity, f.offset]), [[1, 0], [1, 0.6], [0, 1]]);
+    assert.equal(g.options.duration, 1500); assert.equal(g.options.fill, 'forwards');
+    g.onfinish(); assert.equal(ghost.hidden, true, 'ghost is removed when its fade finishes');
+
+    // zoom/pan restyling of the same photo changes nothing
+    const count = log.length; observer(); observer(); assert.equal(log.length, count);
+
+    // a photo that is swapped in directly (no hidden state seen) still crossfades from its snapshot
+    runTimers(60);
+    show('blob:c');
+    assert.equal(ghost.hidden, false);
+    assert.equal(animations('canvas0').length, 2);
+
+    // stale frame safety: the ghost is dropped after 8 seconds if no photo follows
+    runTimers(60);
+    hide(); assert.equal(ghost.hidden, false);
+    runTimers(8000); assert.equal(ghost.hidden, true);
+
+    // reduced motion: no ghost, no animation
+    reduced = true; const before = log.filter(e => e[0] === 'animate').length;
+    show('blob:d'); hide(); show('blob:e');
+    assert.equal(log.filter(e => e[0] === 'animate').length, before);
+    assert.equal(ghost.hidden, true);
+});
+
+test('local patch: heicDisplaySource only returns the WebP copy when it is large enough', async () => {
+    const app = await boot();
+    const ask = (deps) => app.context.heicDisplaySource('photos/Library/IMG_1.HEIC', undefined, deps);
+    const url = 'thumbnails/Library/IMG_1.HEIC.webp';
+    assert.equal(await ask({ thumbnailUrl: () => url, wantedEdge: 1280, loadEdge: async () => 2048 }), url);
+    assert.equal(await ask({ thumbnailUrl: () => url, wantedEdge: 1280, loadEdge: async () => 1280 }), url, 'exactly enough');
+    assert.equal(await ask({ thumbnailUrl: () => url, wantedEdge: 1280, loadEdge: async () => 480 }), null, 'too small -> original route');
+    assert.equal(await ask({ thumbnailUrl: () => url, wantedEdge: 1280, loadEdge: async () => 0 }), null, 'missing copy -> original route');
+    assert.equal(await ask({ thumbnailUrl: () => url, wantedEdge: 1280, loadEdge: async () => { throw new Error('boom'); } }), null);
+    assert.equal(await ask({ thumbnailUrl: () => '', wantedEdge: 1280, loadEdge: async () => 5000 }), null, 'no thumbnail configured');
+    let asked = null;
+    await ask({ thumbnailUrl: () => url, wantedEdge: 1280, loadEdge: async u => { asked = u; return 0; } });
+    assert.equal(asked, url);
+});
+
+test('local patch: HEIC viewer ignores the stray error while the WebP copy is checked, then loads the copy', async () => {
+    const app = await boot({ config: { sources: [{ id: 'photos', label: 'Photos', path: 'photos/', thumbnailPath: 'thumbs/' }] } });
+    let conversions = 0, finishCheck = null;
+    app.context.getSpecialImageURL = async () => { conversions++; return 'blob:converted'; };
+    app.context.heicDisplaySource = () => new Promise(resolve => { finishCheck = resolve; });
+    vm.runInContext("mediaFiles = ['https://example.test/frame/photos/a.heic']; enterFullScreenViewer(0)", app.context);
+    await app.get('gallery-image').onerror();        // the empty-src error that fires while the check is pending
+    assert.equal(conversions, 0, 'no conversion started by the stray error');
+    finishCheck('https://example.test/frame/thumbs/a.heic.webp');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(app.get('gallery-image').src, 'https://example.test/frame/thumbs/a.heic.webp', 'the WebP copy is loaded');
+    assert.equal(conversions, 0, 'the HEIC decoder is never needed');
 });
