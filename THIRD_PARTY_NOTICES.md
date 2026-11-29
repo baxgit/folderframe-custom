@@ -53,3 +53,15 @@ browser artifact is preserved above rather than claiming a reproducible
 compiler build; upstream does not pin its original Emscripten toolchain.
 
 This software is distributed WITHOUT ANY WARRANTY; see the included licenses.
+
+## Place names for the optional location caption (custom build)
+
+`vendor/places.json` is used only by the optional `?caption=location` feature of the `folderframe-custom` build.
+It lists about 144,000 towns and villages (places with 1,000 or more people) with their coordinates, region and
+country, in a compact form made by `custom/tools/build_places.py`.
+
+- Data: [GeoNames](https://www.geonames.org/) "cities1000", licensed
+  [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). This copy is the 2015 extract
+  distributed inside the `reverse_geocoder` Python package (version 1.5.1, by Ajay Thampi, LGPL), whose
+  `rg_cities1000.csv` was converted without changing any values other than rounding positions to 0.01 degrees.
+- The lookup runs entirely in the browser: a photo's GPS position is never sent to any service.

@@ -22,6 +22,10 @@ The `main` branch is meant to stay a clean copy of upstream, so new releases can
 | `fade=<milliseconds>` | A **true crossfade** between photos, for example `fade=1500`. Upstream clears the old photo before the next one appears, which shows a black gap. With this option the old photo fades out while the new one fades in. Maximum 10000. Ignored if the system's "reduce motion" setting is on. |
 | `clock=br` | A small **clock** over the photo, in the bottom right. Also `tr`, `tl`, `bl`; `clock=1` means bottom right. |
 | `clockfmt=12` | Use 12-hour time ("9:30 pm") instead of the default 24-hour ("21:30"). |
+| `newest=<N>` | **Newest photos first.** Each round of the shuffle starts with the `N` most recent photos, newest first, then continues with everything else in random order. When every photo has been shown a new round starts and the newest lead again. For example `newest=20&shuffle=1`. Maximum 1000. Turns on upstream's "newest" sorting by itself. Without shuffle (`shuffle=0`) this is simply newest-to-oldest. |
+| `pair=1` | **Two portrait photos side by side.** When a portrait photo comes up, a second portrait photo is shown beside it so the screen is used well. Landscape photos, square photos, GIFs and videos are shown alone. See "How pairing works" below. |
+| `caption=location` | A small **place-name caption** with a map-pin icon, for example "Keswick, England" or "Paris, France", taken from the GPS position stored inside the photo. Photos without GPS show no caption. See "How the location caption works" below. |
+| `captionpos=bl\|br\|tl\|tr` | Corner for the caption. The default is bottom left, or bottom right if the clock is already bottom left. |
 
 The clock shows the time of the device running the browser (the Pi), so set that device's time zone correctly.
 It is not clickable and updates once a minute.
@@ -33,6 +37,36 @@ http://<nas-ip>:8088/?album=Library&tv=1&interval=10&remember=0&blur=kiosk&fade=
 ```
 
 (`album`, `tv`, `interval` and `remember` are upstream options; see upstream `CONFIGURATION.md`.)
+
+### How pairing works (`pair=1`)
+
+- The shape of each photo is read from its server-made WebP copy (small and already rotated correctly), so it
+  needs the thumbnails to exist (`FOLDERFRAME_THUMBNAIL_SIZE` about `2048`). If a copy is missing or smaller than
+  the screen the original file is used instead. HEIC photos have no such fallback and are shown alone until their
+  copy exists.
+- The two photos are drawn onto one picture, then shown like any other photo, so blur, crossfade, clock and
+  caption all work as normal. The title bar shows both file names; the download and copy buttons act on the first.
+- **In order** (no shuffle): the partner is the next photo in the folder if it is portrait too. The last photo
+  of the folder is never paired with the first.
+- **Shuffled**: the partner is picked at random from photos not yet shown this round (with `newest=N`, the newest
+  unshown portrait first), and counts as shown so it doesn't come round again straight away.
+- **Next** skips over the partner. **Previous** goes back to the whole pair.
+- If a shuffled portrait finds no portrait partner among the 8 photos checked, it is shown alone.
+
+### How the location caption works (`caption=location`)
+
+- The browser reads the GPS position from the photo file itself. JPEG, HEIC/HEIF and AVIF are understood; PNG,
+  WebP, GIF and video are not. Only the first 128 to 256 KB of each file is requested, not the whole photo.
+- The position is turned into a name by an **offline list** of about 144,000 towns and villages
+  (`vendor/places.json`, 3.2 MB, loaded the first time it is needed). Nothing is sent to any online service.
+- The name is the **nearest listed place within 50 km**, written "Town, Region" in the UK, USA, Canada, Australia
+  and New Zealand, and "Town, Country" elsewhere. Open countryside or sea more than 50 km from any listed place
+  shows no caption.
+- With `pair=1` a pair shows both places, joined by a dot, or one name if they are the same.
+- The place data is from [GeoNames](https://www.geonames.org/) (CC BY 4.0); see `THIRD_PARTY_NOTICES.md`. It is a
+  2015 snapshot, which is fine for towns. To rebuild it, see the header of `custom/tools/build_places.py`.
+- The photo frame needs the original files to still contain their location. Photos exported or shared from some
+  apps have it removed, and `.MOV` or screenshot files never have it.
 
 ### Always on (no option needed)
 
@@ -73,12 +107,12 @@ Photos added in the last minute or so use the slower HEIC route until their WebP
 
 The published image is **not** built from source. `custom/Dockerfile` starts from the stock upstream image
 (`thegrog/folderframe`, pinned by digest so it can't change unexpectedly) and copies our `app.js` and
-`styles.css` over the originals.
+`styles.css` over the originals, and adds `vendor/places.json` (the place-name list).
 
 `.github/workflows/custom-image.yml` runs on every push to the `custom` branch (or by hand from the Actions tab):
 
 1. checks the syntax of `app.js` and runs the test suites;
-2. builds the image for `linux/amd64` (the NAS; the Pi only opens the web page);
+2. builds the image for `linux/amd64` (the NAS; the Pi only opens the web page), including `vendor/places.json`;
 3. publishes it to GitHub Container Registry as `ghcr.io/<owner>/folderframe-custom`, tagged `latest` and with the
    short commit ID (use that tag to roll back).
 
@@ -101,7 +135,9 @@ To update the NAS after a new build: in Container Manager stop the project, choo
 
 | File | Change |
 |---|---|
-| `app.js` | All feature code, each block marked "Local patch": `parseBlurSettings`, `setupBlurBackdrop`, `parseFadeMs`, `setupCrossfade`, `parseClockSettings`, `setupClock`, `heicDisplaySource`, the Live Photo filter in `scanDirectory`, the replacement `setMediaLoading`, and the `startNativeLoad` wrapper in the image loader. |
+| `app.js` | All feature code, each block marked "Local patch": `parseBlurSettings`, `setupBlurBackdrop`, `parseFadeMs`, `setupCrossfade`, `parseClockSettings`, `setupClock`, `heicDisplaySource`, the Live Photo filter in `scanDirectory`, the replacement `setMediaLoading`, the `startNativeLoad` wrapper in the image loader, `parseNewestFirstCount`/`pickNewestFirst` (and small edits in `loadConfiguration` and `nextMedia`), the location caption (`gpsFromTiff`, `readPhotoGps`, `lookupPlace`, `setupLocationCaption` and hooks in `showMedia`), and pairing (`resolvePair`, `composePair`, `pairRecord` and edits in `showMedia`, `nextMedia`, `prevMedia`). |
+| `vendor/places.json`, `custom/tools/build_places.py` | Offline place-name list for the caption, and the script that makes it. |
+| `tests/fixtures/` | Tiny JPEG and HEIC photos with and without GPS, used by the caption tests (made with Pillow and pillow-heif). |
 | `styles.css` | Default styling for the blur backdrop and the crossfade snapshot. The clock is styled inline from `app.js`. |
 | `tests/configuration.test.cjs` | New tests for every change above. One existing test was adjusted because the HEIC load now begins after a short asynchronous check when thumbnails are configured. |
 | `custom/Dockerfile`, `custom/compose.yaml`, `.github/workflows/custom-image.yml` | Image recipe, NAS project and build workflow. |
@@ -114,6 +150,14 @@ node --test tests/configuration.test.cjs tests/resilience.test.cjs tests/about.t
 ```
 
 ## Known limits
+
+- **Newest** is judged by each file's *modified date* on the NAS (upstream's default). Photos copied or restored
+  later can look newer than when they were taken. Upstream's `sortDate=capture` setting is not used by this option.
+- `newest=N` has to look up every photo's modified date when the frame starts (upstream does this a few at a
+  time, with a time limit), so a very large library can take a little while to settle into the right order.
+- Pairing and the caption need the original or WebP copy to be readable by the browser at the time the photo is
+  shown; a photo added in the last minute may appear alone or without a caption for one pass.
+- The caption is only as precise as the 144,000-place list: a photo in a hamlet shows the nearest listed town.
 
 - Tested in desktop Chrome and with the project's test suite. Behaviour on a Raspberry Pi has not been measured;
   if `blur=kiosk` or the crossfade stutters there, `blur=soft` is lighter and `fade` can be left off.

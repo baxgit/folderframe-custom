@@ -8,6 +8,7 @@ on:
     paths:
       - app.js
       - styles.css
+      - vendor/places.json
       - custom/Dockerfile
       - .github/workflows/custom-image.yml
   workflow_dispatch:
@@ -45,7 +46,7 @@ jobs:
         run: |
           IMAGE="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/folderframe-custom"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          mkdir /tmp/ctx && cp app.js styles.css /tmp/ctx/
+          mkdir -p /tmp/ctx/vendor && cp app.js styles.css /tmp/ctx/ && cp vendor/places.json /tmp/ctx/vendor/
           docker build --platform linux/amd64 \
             --build-arg CUSTOM_REVISION="$SHA" \
             -f custom/Dockerfile -t "$IMAGE:latest" -t "$IMAGE:${SHA::7}" /tmp/ctx

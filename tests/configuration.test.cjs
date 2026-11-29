@@ -3563,7 +3563,7 @@ async function boot({ search = '', config = shipped, configFailure = false, stor
     const documentElement = new Element();
     documentElement.style.setProperty = (name, value) => { documentElement.style[name] = value; };
     const context = vm.createContext({
-        URL, URLSearchParams, AbortController, Blob,
+        URL, URLSearchParams, AbortController, Blob, atob,
         ClipboardItem: class { constructor(items) { this.items = items; } },
         navigator: { clipboard: { writeText: async () => {}, write: async () => {} } },
         console: { warn(...items) { warnings.push(items.map(String).join(' ')); }, info() {}, log() {}, error() {} },
@@ -4015,6 +4015,55 @@ test('local patch: ?clock=br does not break startup', async () => {
     assert.equal(typeof app.context.setupClock, 'function');
 });
 
+test('local patch: parseNewestFirstCount reads ?newest=<N>', async () => {
+    const app = await boot();
+    const parse = search => app.context.parseNewestFirstCount(search);
+    for (const off of ['', '?newest=', '?newest=0', '?newest=-3', '?newest=abc', '?newest=2.5', '?newest=12345', '?newest=1e2']) assert.equal(parse(off), 0, off);
+    assert.equal(parse('?newest=20'), 20);
+    assert.equal(parse('?album=Library&newest=1&tv=1'), 1);
+    assert.equal(parse('?newest=9999'), 1000, 'capped at 1000');
+});
+
+test('local patch: pickNewestFirst returns the first unseen of the newest N', async () => {
+    const app = await boot();
+    const pick = (...args) => app.context.pickNewestFirst(...args);
+    const files = ['a', 'b', 'c', 'd', 'e', 'f'];
+    assert.equal(pick(files, 'a', new Set(['a']), 0), null, 'off when count is 0');
+    assert.equal(pick(files, 'a', new Set(['a']), 3), 'b');
+    assert.equal(pick(files, 'b', new Set(['a', 'b']), 3), 'c');
+    assert.equal(pick(files, 'c', new Set(['a', 'b', 'c']), 3), null, 'newest 3 all shown: fall back to the random pick');
+    assert.equal(pick(files, 'z', new Set(['a']), 2), 'b', 'skips seen photos');
+    assert.equal(pick(files, 'a', new Set(), 3), 'b', 'never the photo already on screen');
+    assert.equal(pick(files, 'e', new Set(['a', 'b']), 99), 'c', 'count larger than the list is fine');
+});
+
+test('local patch: ?newest=<N> sorts newest first and leads each shuffle round with the newest photos', async () => {
+    const app = await boot({ search: '?newest=3&shuffle=1&sort=filename' });
+    assert.equal(vm.runInContext('sortMode', app.context), 'newest', 'forced even when sort=filename is given');
+    // the list is newest first, as the Newest sort leaves it
+    vm.runInContext(`mediaFiles = ['/photos/a.jpg','/photos/b.jpg','/photos/c.jpg','/photos/d.jpg','/photos/e.jpg','/photos/f.jpg'];
+        currentIndex = 0; shuffleEnabled = true; resetShuffleHistory();
+        var shown = []; showMedia = index => { currentIndex = index; shown.push(mediaFiles[index]); };`, app.context);
+    for (let i = 0; i < 7; i++) vm.runInContext('nextMedia()', app.context);
+    const shown = Array.from(vm.runInContext('shown', app.context), file => file.slice(8, 9));
+    assert.deepEqual(shown.slice(0, 2), ['b', 'c'], 'the other newest photos come first, in order');
+    assert.deepEqual([...shown.slice(2, 5)].sort(), ['d', 'e', 'f'], 'then the rest, each once');
+    assert.equal(shown[5], 'a', 'round complete: a new round starts with the newest photo');
+    assert.equal(shown[6], 'b', 'and continues in order');
+});
+
+test('local patch: without ?newest the shuffle behaves as upstream', async () => {
+    const app = await boot({ search: '?shuffle=1' });
+    assert.equal(vm.runInContext('sortMode', app.context), 'filename');
+    vm.runInContext(`mediaFiles = ['/photos/a.jpg','/photos/b.jpg','/photos/c.jpg'];
+        currentIndex = 0; shuffleEnabled = true; resetShuffleHistory();
+        var shown = []; showMedia = index => { currentIndex = index; shown.push(mediaFiles[index]); };`, app.context);
+    for (let i = 0; i < 2; i++) vm.runInContext('nextMedia()', app.context);
+    const shown = vm.runInContext('shown', app.context);
+    assert.equal(new Set(shown).size, 2);
+    assert.ok(!shown.includes('/photos/a.jpg'), 'never repeats a photo already shown in the round');
+});
+
 test('local patch: ?blur=1 does not break startup', async () => {
     const app = await boot({ search: '?blur=1' });
     assert.equal(typeof app.context.setupBlurBackdrop, 'function');
@@ -4133,4 +4182,268 @@ test('local patch: HEIC viewer ignores the stray error while the WebP copy is ch
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(app.get('gallery-image').src, 'https://example.test/frame/thumbs/a.heic.webp', 'the WebP copy is loaded');
     assert.equal(conversions, 0, 'the HEIC decoder is never needed');
+});
+
+// ---- Local patch: location caption (?caption=location) ----
+const fixturePath = name => path.join(__dirname, 'fixtures', name);
+const fixtureBytes = name => new Uint8Array(fs.readFileSync(fixturePath(name)));
+// A fetch-by-range stand-in that serves a fixture file from disk.
+const rangeFrom = name => async (url, start, end) => fixtureBytes(name).subarray(start, end + 1);
+const near = (value, expected, tolerance = 0.002) => assert.ok(Math.abs(value - expected) <= tolerance, `${value} is not within ${tolerance} of ${expected}`);
+
+test('local patch: GPS is read from a JPEG', async () => {
+    const app = await boot();
+    const gps = app.context.gpsFromJpeg(fixtureBytes('keswick.jpg'));
+    near(gps.latitude, 54.6013); near(gps.longitude, -3.1347);
+    assert.equal(app.context.gpsFromJpeg(fixtureBytes('nogps.jpg')), null, 'no GPS block');
+    assert.equal(app.context.gpsFromJpeg(fixtureBytes('null.jpg')), null, '0,0 means no fix');
+    assert.equal(app.context.gpsFromJpeg(new Uint8Array([1, 2, 3, 4, 5])), null, 'not a JPEG');
+    assert.equal(app.context.gpsFromJpeg(fixtureBytes('keswick.jpg').subarray(0, 30)), null, 'truncated file is not a crash');
+});
+
+test('local patch: GPS is read from a HEIC (Exif item located through iinf and iloc)', async () => {
+    const app = await boot();
+    const read = async name => app.context.readPhotoGps('/photos/' + name, undefined, { fetchRange: rangeFrom(name) });
+    const paris = await read('paris.heic');
+    near(paris.latitude, 48.8566); near(paris.longitude, 2.3522);
+    const sydney = await read('sydney.heic');
+    near(sydney.latitude, -33.8688); near(sydney.longitude, 151.2093);
+    assert.equal(await read('nogps.heic'), null);
+    const jpeg = await read('keswick.jpg');
+    near(jpeg.latitude, 54.6013);
+});
+
+test('local patch: HEIC whose metadata is longer than the first read triggers one bigger read', async () => {
+    const app = await boot();
+    const full = fixtureBytes('paris.heic');
+    const calls = [];
+    // The first request comes back too short to hold the whole `meta` box, as with a large HEIC.
+    const stingy = async (url, start, end) => { calls.push([start, end]); return full.subarray(start, calls.length === 1 ? 64 : end + 1); };
+    const gps = await app.context.readPhotoGps('/p/paris.heic', undefined, { fetchRange: stingy });
+    near(gps.latitude, 48.8566);
+    assert.equal(calls.length, 3, 'initial read, the whole metadata box, then the Exif bytes that sit after it');
+    assert.equal(calls[1][0], 0);
+    // A server that keeps returning too little gives up quietly instead of throwing.
+    const hopeless = async (url, start) => full.subarray(start, 64);
+    assert.equal(await app.context.readPhotoGps('/p/paris.heic', undefined, { fetchRange: hopeless }), null);
+});
+
+test('local patch: file types without readable GPS are skipped without any request', async () => {
+    const app = await boot();
+    let requests = 0;
+    const fetchRange = async () => { requests++; return new Uint8Array(0); };
+    for (const url of ['/photos/a.png', '/photos/a.webp', '/photos/a.mp4', '/photos/a.gif']) {
+        assert.equal(await app.context.readPhotoGps(url, undefined, { fetchRange }), null, url);
+    }
+    assert.equal(requests, 0);
+});
+
+test('local patch: place lookup finds the nearest town and names it', async () => {
+    const app = await boot();
+    const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'places.json'), 'utf8'));
+    const index = app.context.buildPlaceIndex(data);
+    assert.ok(index.count > 100000);
+    const name = (lat, lon) => app.context.formatPlaceName(app.context.lookupPlace(index, lat, lon));
+    assert.equal(name(54.6013, -3.1347), 'Keswick, England');
+    assert.equal(name(48.8566, 2.3522), 'Paris, France');
+    assert.match(name(-33.8688, 151.2093), /^Sydney, New South Wales$/);
+    assert.match(name(40.7128, -74.0060), /^New York City, New York$/);
+    assert.equal(name(0.5, -30), '', 'mid-Atlantic: nothing within 50 km');
+    assert.equal(app.context.lookupPlace(index, NaN, 1), null);
+    // Across the date line: Beringovskiy is at 179.35 E; a photo at 179.9 W (180.1 E) is about 37 km away.
+    assert.match(name(63.06, -179.9), /^Beringovskiy, Russia$/, 'wraps across the 180th meridian');
+});
+
+test('local patch: ?caption=location settings', async () => {
+    const app = await boot();
+    const parse = (search, clock) => app.context.parseCaptionSettings(search, clock);
+    assert.equal(parse('', null), null);
+    assert.equal(parse('?caption=off', null), null);
+    assert.equal(parse('?caption=location', null).corner, 'bl');
+    assert.equal(parse('?caption=location', { corner: 'bl' }).corner, 'br', 'moves out of the clock\'s way');
+    assert.equal(parse('?caption=location&captionpos=tr', { corner: 'tr' }).corner, 'tr', 'an explicit position is respected');
+    assert.equal(parse('?caption=location&captionpos=zz', null).corner, 'bl');
+});
+
+test('local patch: the caption shows the resolved name, clears on change and ignores stale answers', async () => {
+    const app = await boot();
+    const doc = app.context.document;
+    const parent = doc.createElement('div');
+    const pending = {};
+    const resolve = file => new Promise(done => { pending[file] = done; });
+    const caption = app.context.setupLocationCaption({ kind: 'location', corner: 'bl' }, parent, { resolve, doc });
+    assert.equal(parent.children.length, 1);
+    assert.equal(caption.el.style.opacity, '0');
+    const first = caption.show(['/p/a.jpg']);
+    const second = caption.show(['/p/b.jpg']); // user moved on before a.jpg was resolved
+    pending['/p/a.jpg']('Old Place');
+    pending['/p/b.jpg']('Keswick, England');
+    await Promise.all([first, second]);
+    assert.equal(caption.el.children[1].textContent, 'Keswick, England');
+    assert.equal(caption.el.style.opacity, '1');
+    // no place: hidden
+    const third = caption.show(['/p/c.jpg']);
+    pending['/p/c.jpg']('');
+    await third;
+    assert.equal(caption.el.style.opacity, '0');
+    // a pair of photos in different places shows both, the same place only once
+    const pair = caption.show(['/p/d.jpg', '/p/e.jpg']);
+    pending['/p/d.jpg']('Paris, France'); pending['/p/e.jpg']('Keswick, England');
+    assert.equal(await pair, 'Paris, France · Keswick, England');
+    const same = caption.show(['/p/f.jpg', '/p/g.jpg']);
+    pending['/p/f.jpg']('Paris, France'); pending['/p/g.jpg']('Paris, France');
+    assert.equal(await same, 'Paris, France');
+    // results are cached: showing d.jpg again does not ask again
+    let asked = 0;
+    const counting = app.context.setupLocationCaption({ kind: 'location', corner: 'br' }, parent, { resolve: async () => { asked++; return 'X'; }, doc });
+    await counting.show(['/p/z.jpg']); await counting.show(['/p/z.jpg']);
+    assert.equal(asked, 1);
+    assert.equal(app.context.setupLocationCaption(null, parent), null, 'off by default');
+});
+
+test('local patch: locationCaptionFor never throws and ignores videos', async () => {
+    const app = await boot();
+    const fail = async () => { throw new Error('network down'); };
+    assert.equal(await app.context.locationCaptionFor('/p/a.jpg', undefined, { readGps: fail }), '');
+    assert.equal(await app.context.locationCaptionFor('/p/a.mp4', undefined, { readGps: async () => ({ latitude: 1, longitude: 1 }) }), '');
+    assert.equal(await app.context.locationCaptionFor('/p/a.jpg', undefined, { readGps: async () => null }), '');
+});
+
+test('local patch: the caption is only created when asked for, and showMedia drives it', async () => {
+    const off = await boot();
+    assert.equal(vm.runInContext('locationCaption', off.context), null);
+    const on = await boot({ search: '?caption=location' });
+    assert.ok(vm.runInContext('locationCaption', on.context), 'created with ?caption=location');
+});
+
+// ---- Local patch: two portrait photos side by side (?pair=1) ----
+const fakeImage = (width, height) => ({ naturalWidth: width, naturalHeight: height });
+
+test('local patch: ?pair=1 is off unless asked for', async () => {
+    const parse = async search => (await boot({ search })).context.parsePairSettings(search);
+    for (const on of ['?pair=1', '?pair=true', '?pair=ON', '?pair=yes']) assert.equal(await parse(on), true, on);
+    for (const off of ['', '?pair=0', '?pair=', '?pair=no', '?pair=2']) assert.equal(await parse(off), false, off);
+    assert.equal(vm.runInContext('pairEnabled', (await boot({ search: '?pair=1' })).context), true);
+    assert.equal(vm.runInContext('pairEnabled', (await boot()).context), false);
+});
+
+test('local patch: portrait means clearly taller than wide; videos and GIFs are not paired', async () => {
+    const app = await boot();
+    const portrait = (w, h) => app.context.isPortraitSize(w, h);
+    assert.equal(portrait(3000, 4000), true);
+    assert.equal(portrait(4000, 3000), false);
+    assert.equal(portrait(3000, 3000), false, 'square');
+    assert.equal(portrait(3000, 3200), false, 'nearly square');
+    assert.equal(portrait(0, 100), false);
+    assert.equal(app.context.isPairable('/p/a.jpg'), true);
+    assert.equal(app.context.isPairable('/p/a.heic'), true);
+    assert.equal(app.context.isPairable('/p/a.gif'), false);
+    assert.equal(app.context.isPairable('/p/a.mp4'), false);
+});
+
+test('local patch: pair candidates: next photo in order, or unseen photos when shuffled', async () => {
+    const app = await boot();
+    const files = ['/p/a.jpg', '/p/b.jpg', '/p/c.mp4', '/p/d.jpg', '/p/e.jpg', '/p/f.jpg'];
+    const cand = (current, over) => Array.from(app.context.pairCandidates(current, { files, index: files.indexOf(current), shuffle: false, seen: new Set(), ...over }));
+    assert.deepEqual(cand('/p/a.jpg'), ['/p/b.jpg']);
+    assert.deepEqual(cand('/p/b.jpg'), [], 'a video next is never a partner');
+    assert.deepEqual(cand('/p/f.jpg'), [], 'the last photo of the folder is not paired with the first');
+    assert.deepEqual(Array.from(app.context.pairCandidates('/p/a.jpg', { files: ['/p/a.jpg'], index: 0, shuffle: false, seen: new Set() })), [], 'one photo only');
+    const seen = new Set(['/p/a.jpg', '/p/d.jpg']);
+    const shuffled = cand('/p/a.jpg', { shuffle: true, seen, random: () => 0 });
+    assert.deepEqual(shuffled.sort(), ['/p/b.jpg', '/p/e.jpg', '/p/f.jpg'], 'unseen photos only, no video, not the current one');
+    const newest = cand('/p/a.jpg', { shuffle: true, seen: new Set(['/p/a.jpg']), newestCount: 4, sortMode: 'newest', random: () => 0.99 });
+    assert.deepEqual(newest.slice(0, 2), ['/p/b.jpg', '/p/d.jpg'], 'with ?newest the newest unseen photos come first (the video is skipped)');
+    const many = Array.from({ length: 40 }, (_, i) => `/p/${i}.jpg`);
+    assert.equal(app.context.pairCandidates(many[0], { files: many, index: 0, shuffle: true, seen: new Set() }).length, 8, 'at most 8 are checked');
+});
+
+test('local patch: resolvePair needs a portrait lead and finds the first portrait partner', async () => {
+    const app = await boot();
+    const dims = { '/p/lead.jpg': fakeImage(3000, 4000), '/p/wide.jpg': fakeImage(4000, 3000), '/p/tall.jpg': fakeImage(3000, 4000),
+        '/p/tall2.jpg': fakeImage(2000, 3000), '/p/landscape-lead.jpg': fakeImage(4000, 3000), '/p/broken.jpg': null };
+    const loadImage = async file => dims[file] ?? null;
+    const resolve = (file, options, deps) => app.context.resolvePair(file, options, { loadImage, ...deps });
+    const candidates = list => () => list;
+    let result = await resolve('/p/lead.jpg', { decide: true, context: {} }, { candidates: candidates(['/p/wide.jpg', '/p/broken.jpg', '/p/tall.jpg', '/p/tall2.jpg']) });
+    assert.equal(result.partner, '/p/tall.jpg', 'skips landscape and unloadable photos');
+    assert.equal(result.images.length, 2);
+    assert.equal(await resolve('/p/landscape-lead.jpg', { decide: true, context: {} }, { candidates: candidates(['/p/tall.jpg']) }), null, 'a landscape photo is shown alone');
+    assert.equal(await resolve('/p/lead.jpg', { decide: true, context: {} }, { candidates: candidates(['/p/wide.jpg']) }), null, 'no portrait partner: alone');
+    assert.equal(await resolve('/p/lead.jpg', { decide: true, context: {} }, { candidates: candidates([]) }), null);
+    assert.equal(await resolve('/p/missing.jpg', { decide: true, context: {} }, { candidates: candidates(['/p/tall.jpg']) }), null, 'lead that cannot load');
+    result = await resolve('/p/lead.jpg', { forced: '/p/tall2.jpg', decide: false, context: {} }, { candidates: () => { throw new Error('must not choose'); } });
+    assert.equal(result.partner, '/p/tall2.jpg', 'a remembered partner is reused without choosing again');
+    assert.equal(await resolve('/p/lead.jpg', { decide: false, context: {} }, { candidates: () => { throw new Error('must not choose'); } }), null, 'replaying a history entry never invents a partner');
+    assert.equal(await app.context.resolvePair('/p/a.gif', { decide: true, context: {} }, { loadImage }), null);
+});
+
+test('local patch: composePair draws both photos at one height with a gap and returns an object URL', async () => {
+    const app = await boot();
+    const draws = [];
+    const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: (...args) => draws.push(args.slice(1)) }),
+        toBlob: (done, type) => done({ type: type === 'image/webp' ? 'image/webp' : type }) };
+    const doc = { createElement: tag => { assert.equal(tag, 'canvas'); return canvas; } };
+    const made = [];
+    const result = await app.context.composePair([fakeImage(1500, 2000), fakeImage(1000, 2000)], { doc, createObjectURL: blob => { made.push(blob); return 'blob:x'; } });
+    assert.equal(result.url, 'blob:x');
+    assert.equal(made[0].type, 'image/webp');
+    assert.deepEqual(draws, [[0, 0, 1500, 2000], [1540, 0, 1000, 2000]], 'second photo starts after a 40 px gap (2% of the height)');
+    assert.equal(canvas.width, 0, 'pixels released after encoding');
+    // different shapes are scaled to the taller one
+    draws.length = 0;
+    await app.context.composePair([fakeImage(3000, 4000), fakeImage(1500, 3000)], { doc, createObjectURL: () => 'blob:y' });
+    assert.deepEqual(draws.map(d => [d[2], d[3]]), [[1536, 2048], [1024, 2048]], 'height capped at 2048');
+    // a browser that cannot encode WebP gets PNG
+    const noWebp = { ...canvas, toBlob: (done, type) => done(type === 'image/png' ? { type: 'image/png' } : null) };
+    const png = []; await app.context.composePair([fakeImage(10, 20), fakeImage(10, 20)], { doc: { createElement: () => noWebp }, createObjectURL: blob => { png.push(blob); return 'blob:z'; } });
+    assert.equal(png[0].type, 'image/png');
+    assert.equal(await app.context.composePair([fakeImage(10, 20), fakeImage(10, 20)], { doc: { createElement: () => ({ getContext: () => null }) } }), null);
+});
+
+test('local patch: folder-order navigation skips the partner and Previous returns to the whole pair', async () => {
+    const app = await boot();
+    const files = ['a', 'b', 'c', 'd', 'e'];
+    const next = (index, pair) => app.context.sequentialNextIndex(files, index, pair);
+    assert.equal(next(0, null), 1);
+    assert.equal(next(0, { lead: 'a', partner: 'b' }), 2, 'skips over the partner');
+    assert.equal(next(0, { lead: 'z', partner: 'b' }), 1, 'a pair belonging to another photo is ignored');
+    assert.equal(next(4, { lead: 'e', partner: 'a' }), 1, 'a pair that wraps round the folder');
+    const prev = (index, entries) => app.context.sequentialPrevTarget(files, index, new Map(entries));
+    assert.deepEqual({ ...prev(2, [['a', 'b']]) }, { index: 0, solo: false }, 'goes back to the pair a+b');
+    assert.deepEqual({ ...prev(2, []) }, { index: 1, solo: true }, 'unknown history: the earlier photo alone');
+    assert.deepEqual({ ...prev(2, [['b', null]]) }, { index: 1, solo: false }, 'a photo recorded as shown alone');
+    assert.deepEqual({ ...prev(0, []) }, { index: 4, solo: true }, 'wraps backwards');
+});
+
+test('local patch: shuffled Next steps over the partner and Previous returns to the pair', async () => {
+    const app = await boot({ search: '?pair=1&shuffle=1' });
+    vm.runInContext(`mediaFiles = ['/p/a.jpg','/p/b.jpg','/p/c.jpg','/p/d.jpg','/p/e.jpg'];
+        currentIndex = 0; shuffleEnabled = true;
+        shuffleHistory = ['/p/a.jpg','/p/b.jpg','/p/c.jpg']; shuffleHistoryIndex = 0;
+        pairRecord.set('/p/a.jpg', '/p/b.jpg');
+        currentPair = { lead: '/p/a.jpg', partner: '/p/b.jpg' };
+        var shown = []; showMedia = (index, options) => { currentIndex = index; shown.push([mediaFiles[index], !!(options && options.solo)]); };`, app.context);
+    vm.runInContext('nextMedia()', app.context);
+    assert.equal(vm.runInContext('shown[0][0]', app.context), '/p/c.jpg', 'a+b was on screen, so Next is c, not b');
+    assert.equal(vm.runInContext('shuffleHistoryIndex', app.context), 2);
+    vm.runInContext('currentPair = null; prevMedia()', app.context);
+    assert.equal(vm.runInContext('shown[1][0]', app.context), '/p/a.jpg', 'Previous from c goes back to the pair a+b, shown from a');
+    assert.equal(vm.runInContext('shuffleHistoryIndex', app.context), 0);
+});
+
+test('local patch: a new shuffle pick counts the partner as shown, and a newest-first round restart keeps the pair together', async () => {
+    const app = await boot({ search: '?pair=1&shuffle=1&newest=2&sort=filename' });
+    vm.runInContext(`mediaFiles = ['/p/a.jpg','/p/b.jpg','/p/c.jpg','/p/d.jpg'];
+        currentIndex = 2; shuffleEnabled = true;
+        shuffleHistory = ['/p/a.jpg','/p/b.jpg','/p/c.jpg','/p/d.jpg']; shuffleHistoryIndex = 3;
+        currentIndex = 2; // c on screen, d its partner: every photo has now been shown
+        pairRecord.set('/p/c.jpg', '/p/d.jpg'); currentPair = { lead: '/p/c.jpg', partner: '/p/d.jpg' };
+        shuffleHistoryIndex = 2;
+        var shown = []; showMedia = (index) => { currentIndex = index; shown.push(mediaFiles[index]); };`, app.context);
+    vm.runInContext('nextMedia()', app.context);
+    const history = Array.from(vm.runInContext('shuffleHistory', app.context));
+    assert.deepEqual(history.slice(0, 2), ['/p/c.jpg', '/p/d.jpg'], 'new round starts with the pair still in view');
+    assert.equal(history.length, 3);
+    assert.ok(['/p/a.jpg', '/p/b.jpg'].includes(vm.runInContext('shown[0]', app.context)), 'next round begins with a newest photo not on screen');
 });

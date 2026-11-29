@@ -9,6 +9,7 @@
 //     grep -n "Local patch" app.js
 // Options are URL parameters:
 //     blur=soft|kiosk   bluramount=<px>   fade=<ms>   clock=br|bl|tr|tl   clockfmt=12
+//     newest=<N>   pair=1   caption=location   captionpos=bl|br|tl|tr
 // Always on (no option):
 //     - hide the .mov clip of an iPhone Live Photo when a still with the same name exists
 //     - show HEIC photos from the server-made WebP copy (needs FOLDERFRAME_THUMBNAIL_SIZE ~2048)
@@ -1102,6 +1103,500 @@ function setupClock(settings, parentEl, deps = {}) {
 }
 setupClock(parseClockSettings(location.search), viewport);
 
+// Local patch: newest photos first (enable with ?newest=<N>, e.g. ?newest=20).
+// With shuffle on, each round of the slideshow starts with the N most recent photos, newest first, and
+// then carries on with the rest in random order, so a photo someone has just added is shown soon instead of
+// at some random point. "Recent" means the file's modified date (upstream's Newest sort; add &sortDate=capture
+// to prefer the date the photo was taken when the server has recorded it). Without shuffle the slideshow
+// already runs newest to oldest, so this option changes nothing extra. The list is sorted newest first at
+// startup (see loadConfiguration), so the N newest are simply the first N entries.
+function parseNewestFirstCount(search) {
+    const raw = new URLSearchParams(search).get('newest');
+    if (raw === null || !/^\d{1,4}$/.test(raw)) return 0;
+    return Math.min(Number(raw), 1000);
+}
+const newestFirstCount = parseNewestFirstCount(location.search);
+// The first of the newest `count` photos (the list is newest first) that has not been shown yet this round.
+function pickNewestFirst(files, current, seen, count) {
+    if (!count) return null;
+    return files.slice(0, count).find(file => file !== current && !seen.has(file)) ?? null;
+}
+
+// Local patch: location caption (enable with ?caption=location; ?captionpos=bl|br|tl|tr picks the corner,
+// default bottom left, or bottom right when the clock is already bottom left).
+// The GPS position is read from the photo file itself in the browser (JPEG, HEIC/HEIF and AVIF are
+// understood; other types, and photos without GPS, simply show no caption). Only the first part of the file
+// is fetched, using HTTP Range requests, so this is cheap even for large originals. The position is turned
+// into a place name with an offline list of about 144,000 towns and villages (vendor/places.json, GeoNames
+// cities1000, CC BY 4.0), so no coordinates are ever sent to another service. The name is the nearest
+// listed place within 50 km, for example "Keswick, England" or "Paris, France".
+//
+// --- Reading GPS from EXIF ---------------------------------------------------------------------------
+// EXIF is a TIFF structure: a header, then "IFDs" (directories of 12-byte entries). IFD0 has a pointer
+// (tag 0x8825) to the GPS directory, whose tags 1-4 hold latitude/longitude and their N/S, E/W references.
+function gpsFromTiff(view, base) {
+    try {
+        const byteOrder = view.getUint16(base);
+        if (byteOrder !== 0x4949 && byteOrder !== 0x4d4d) return null;
+        const le = byteOrder === 0x4949;
+        if (view.getUint16(base + 2, le) !== 42) return null;
+        const readIfd = offset => {
+            const start = base + offset;
+            const count = view.getUint16(start, le);
+            if (count > 512) throw new RangeError('implausible IFD');
+            const entries = new Map();
+            for (let i = 0; i < count; i++) {
+                const at = start + 2 + i * 12;
+                entries.set(view.getUint16(at, le), { type: view.getUint16(at + 2, le), count: view.getUint32(at + 4, le), at: at + 8 });
+            }
+            return entries;
+        };
+        const gpsPointer = readIfd(view.getUint32(base + 4, le)).get(0x8825);
+        if (!gpsPointer) return null;
+        const gps = readIfd(view.getUint32(gpsPointer.at, le));
+        const reference = tag => {
+            const entry = gps.get(tag);
+            return entry ? String.fromCharCode(view.getUint8(entry.at)).toUpperCase() : '';
+        };
+        const coordinate = tag => {
+            const entry = gps.get(tag);
+            if (!entry || entry.type !== 5 || entry.count < 3) return null; // 5 = RATIONAL (two uint32)
+            const at = base + view.getUint32(entry.at, le);
+            const part = i => {
+                const denominator = view.getUint32(at + i * 8 + 4, le);
+                return denominator ? view.getUint32(at + i * 8, le) / denominator : NaN;
+            };
+            const value = part(0) + part(1) / 60 + part(2) / 3600;
+            return Number.isFinite(value) ? value : null;
+        };
+        let latitude = coordinate(2), longitude = coordinate(4);
+        if (latitude === null || longitude === null) return null;
+        if (reference(1) === 'S') latitude = -latitude;
+        if (reference(3) === 'W') longitude = -longitude;
+        if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+        // (0, 0) is what cameras write when they have no fix; treat it as "no location".
+        if (latitude === 0 && longitude === 0) return null;
+        return { latitude, longitude };
+    } catch { return null; }
+}
+// JPEG: walk the marker segments until the APP1 segment that starts with "Exif\0\0".
+function gpsFromJpeg(bytes) {
+    if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+    let at = 2;
+    while (at + 4 <= bytes.length) {
+        if (bytes[at] !== 0xff) return null;
+        const marker = bytes[at + 1];
+        if (marker === 0xff) { at++; continue; }
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; } // no length field
+        if (marker === 0xd9 || marker === 0xda) return null; // end of image / start of pixel data: no EXIF
+        const length = (bytes[at + 2] << 8) | bytes[at + 3];
+        if (marker === 0xe1 && bytes[at + 4] === 0x45 && bytes[at + 5] === 0x78 && bytes[at + 6] === 0x69 &&
+            bytes[at + 7] === 0x66 && bytes[at + 8] === 0 && bytes[at + 9] === 0) {
+            const tiff = bytes.subarray(at + 10, Math.min(bytes.length, at + 2 + length));
+            return gpsFromTiff(new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength), 0);
+        }
+        at += 2 + length;
+    }
+    return null;
+}
+// HEIC / HEIF / AVIF are "ISO base media" files: a tree of boxes (4-byte size, 4-character type). The EXIF
+// block is an "item": the `iinf` box lists the items and their types, and the `iloc` box says where each
+// item's bytes are in the file. Returns { offset, length } of the Exif item, { needBytes } when the `meta`
+// box is longer than the bytes supplied, or null.
+function heicExifLocation(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const type4 = at => String.fromCharCode(view.getUint8(at), view.getUint8(at + 1), view.getUint8(at + 2), view.getUint8(at + 3));
+    const uint = (at, size) => size === 0 ? 0 : size === 4 ? view.getUint32(at) : size === 8 ? Number(view.getBigUint64(at)) :
+        size === 2 ? view.getUint16(at) : size === 1 ? view.getUint8(at) : NaN;
+    const boxes = (from, to) => {
+        const list = [];
+        let at = from;
+        while (at + 8 <= to) {
+            let size = view.getUint32(at), header = 8;
+            const type = type4(at + 4);
+            if (size === 1) { size = Number(view.getBigUint64(at + 8)); header = 16; }
+            else if (size === 0) size = to - at;
+            if (size < header) break;
+            list.push({ type, start: at, body: at + header, end: at + size });
+            at += size;
+        }
+        return list;
+    };
+    try {
+        const meta = boxes(0, bytes.length).find(box => box.type === 'meta');
+        if (!meta) return null;
+        if (meta.end > bytes.length) return { needBytes: meta.end };
+        const children = boxes(meta.body + 4, meta.end); // `meta` is a FullBox: 4 bytes of version/flags first
+        const iinf = children.find(box => box.type === 'iinf');
+        const iloc = children.find(box => box.type === 'iloc');
+        if (!iinf || !iloc) return null;
+        // iinf: which item id is the Exif item?
+        const infVersion = view.getUint8(iinf.body);
+        let at = iinf.body + 4 + (infVersion === 0 ? 2 : 4);
+        let exifId = null;
+        for (const box of boxes(at, iinf.end)) {
+            if (box.type !== 'infe') continue;
+            const version = view.getUint8(box.body);
+            if (version < 2) continue;
+            const idSize = version === 2 ? 2 : 4;
+            const typeAt = box.body + 4 + idSize + 2;
+            if (type4(typeAt) === 'Exif') { exifId = uint(box.body + 4, idSize); break; }
+        }
+        if (exifId === null) return null;
+        // iloc: where are that item's bytes?
+        const version = view.getUint8(iloc.body);
+        const sizes = view.getUint8(iloc.body + 4), sizes2 = view.getUint8(iloc.body + 5);
+        const offsetSize = sizes >> 4, lengthSize = sizes & 15, baseSize = sizes2 >> 4, indexSize = version === 1 || version === 2 ? sizes2 & 15 : 0;
+        at = iloc.body + 6;
+        const itemCount = version < 2 ? uint(at, 2) : uint(at, 4);
+        at += version < 2 ? 2 : 4;
+        for (let i = 0; i < itemCount && at < iloc.end; i++) {
+            const id = version < 2 ? uint(at, 2) : uint(at, 4);
+            at += version < 2 ? 2 : 4;
+            let method = 0;
+            if (version === 1 || version === 2) { method = view.getUint16(at) & 15; at += 2; }
+            at += 2; // data_reference_index
+            const base = uint(at, baseSize); at += baseSize;
+            const extents = view.getUint16(at); at += 2;
+            let first = null;
+            for (let e = 0; e < extents; e++) {
+                at += indexSize;
+                const offset = uint(at, offsetSize); at += offsetSize;
+                const length = uint(at, lengthSize); at += lengthSize;
+                if (e === 0) first = { offset: base + offset, length };
+            }
+            if (id === exifId) {
+                // Only whole-file offsets (method 0) and a single, sensibly sized extent are supported.
+                if (method !== 0 || extents !== 1 || !first || !Number.isFinite(first.offset) ||
+                    !(first.length > 8) || first.length > 1048576) return null;
+                return first;
+            }
+        }
+        return null;
+    } catch { return null; }
+}
+// The Exif item starts with a 4-byte count of bytes to skip before the TIFF header ("Exif\0\0" etc.).
+function gpsFromExifItem(payload) {
+    if (!payload || payload.length < 12) return null;
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    return gpsFromTiff(view, 4 + view.getUint32(0));
+}
+// Fetch bytes start..end of a file. A server that ignores Range and answers 200 is only usable from the
+// start of the file; reading stops after the bytes wanted so a large file is never downloaded in full.
+async function fetchByteRange(url, start, end, signal) {
+    const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal, cache: 'no-store' });
+    if (!(response.status === 206 || (response.status === 200 && start === 0))) throw new Error(`range request failed (${response.status})`);
+    const wanted = end - start + 1;
+    if (!response.body || typeof response.body.getReader !== 'function') {
+        return new Uint8Array((await response.arrayBuffer()).slice(0, wanted));
+    }
+    const reader = response.body.getReader();
+    const chunks = []; let total = 0;
+    try {
+        while (total < wanted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value); total += value.length;
+        }
+    } finally { try { await reader.cancel(); } catch { /* already finished */ } }
+    const out = new Uint8Array(Math.min(total, wanted));
+    let position = 0;
+    for (const chunk of chunks) {
+        const piece = chunk.subarray(0, Math.max(0, out.length - position));
+        out.set(piece, position); position += piece.length;
+    }
+    return out;
+}
+async function readPhotoGps(url, signal, deps = {}) {
+    const fetchRange = deps.fetchRange ?? fetchByteRange;
+    if (/\.jpe?g$/i.test(url)) return gpsFromJpeg(await fetchRange(url, 0, 131071, signal));
+    if (!/\.(heic|heif|avif)$/i.test(url)) return null;
+    let bytes = await fetchRange(url, 0, 262143, signal);
+    let found = heicExifLocation(bytes);
+    if (found && found.needBytes) {
+        if (found.needBytes > 4 * 1024 * 1024) return null;
+        bytes = await fetchRange(url, 0, found.needBytes - 1, signal);
+        found = heicExifLocation(bytes);
+    }
+    if (!found || found.needBytes) return null;
+    const end = found.offset + found.length;
+    const payload = end <= bytes.length ? bytes.subarray(found.offset, end) : await fetchRange(url, found.offset, end - 1, signal);
+    return gpsFromExifItem(payload);
+}
+//
+// --- Turning a position into a place name -----------------------------------------------------------------
+// vendor/places.json holds the places as base64 typed arrays (see custom/tools/build_places.py). They are
+// decoded once and indexed in 1-degree cells so a lookup only looks at the 25 cells around the photo.
+const PLACE_MAX_KM = 50;
+function decodeBase64Array(text, Type) {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Type(bytes.buffer);
+}
+function buildPlaceIndex(data) {
+    if (!data || data.v !== 1 || !Array.isArray(data.names)) throw new Error('unsupported places file');
+    const index = {
+        names: data.names, cc: data.cc, admin: data.admin, count: data.names.length,
+        lat: decodeBase64Array(data.lat, Int16Array), lon: decodeBase64Array(data.lon, Int16Array),
+        ci: decodeBase64Array(data.ci, Uint8Array), ai: decodeBase64Array(data.ai, Uint16Array), cells: new Map()
+    };
+    for (let i = 0; i < index.count; i++) {
+        const key = Math.floor(index.lat[i] / 100) * 1000 + Math.floor(index.lon[i] / 100);
+        const cell = index.cells.get(key);
+        if (cell) cell.push(i); else index.cells.set(key, [i]);
+    }
+    return index;
+}
+// Nearest listed place within PLACE_MAX_KM, or null (open sea, remote areas).
+function lookupPlace(index, latitude, longitude) {
+    if (!index || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+    const latCell = Math.floor(latitude), lonCell = Math.floor(longitude);
+    const cosLat = Math.max(0.2, Math.cos(latitude * Math.PI / 180));
+    const lonSpan = Math.min(5, Math.ceil(PLACE_MAX_KM / (111.32 * cosLat)));
+    let best = -1, bestKm = Infinity;
+    for (let dLat = -1; dLat <= 1; dLat++) {
+        for (let dLon = -lonSpan; dLon <= lonSpan; dLon++) {
+            let lon = lonCell + dLon;
+            if (lon < -180) lon += 360; else if (lon >= 180) lon -= 360; // across the date line
+            const cell = index.cells.get((latCell + dLat) * 1000 + lon);
+            if (!cell) continue;
+            for (const i of cell) {
+                const dy = (index.lat[i] / 100 - latitude) * 110.57;
+                let dLonDeg = Math.abs(index.lon[i] / 100 - longitude);
+                if (dLonDeg > 180) dLonDeg = 360 - dLonDeg;
+                const dx = dLonDeg * 111.32 * cosLat;
+                const km = Math.hypot(dx, dy);
+                if (km < bestKm) { bestKm = km; best = i; }
+            }
+        }
+    }
+    if (best < 0 || bestKm > PLACE_MAX_KM) return null;
+    return { name: index.names[best], admin: index.admin[index.ai[best]], cc: index.cc[index.ci[best]], km: bestKm };
+}
+// "Keswick, England" for countries that use their regions in everyday addresses, otherwise "Paris, France".
+const PLACE_REGION_COUNTRIES = new Set(['GB', 'US', 'CA', 'AU', 'NZ']);
+function formatPlaceName(place) {
+    if (!place) return '';
+    if (PLACE_REGION_COUNTRIES.has(place.cc)) return place.admin && place.admin !== place.name ? `${place.name}, ${place.admin}` : place.name;
+    let country = place.cc;
+    try { country = new Intl.DisplayNames(['en-GB'], { type: 'region' }).of(place.cc) || place.cc; } catch { /* keep the code */ }
+    return country && country !== place.name ? `${place.name}, ${country}` : place.name;
+}
+let placeIndexPromise = null;
+function loadPlaceIndex(deps = {}) {
+    if (!placeIndexPromise) {
+        const doFetch = deps.fetch ?? (url => fetch(url, { cache: 'default' }));
+        placeIndexPromise = doFetch(deps.url ?? 'vendor/places.json')
+            .then(response => { if (!response.ok) throw new Error(`places file ${response.status}`); return response.json(); })
+            .then(buildPlaceIndex)
+            .catch(error => { placeIndexPromise = null; throw error; }); // try again on the next photo
+    }
+    return placeIndexPromise;
+}
+//
+// --- The caption itself --------------------------------------------------------------------------------------
+function parseCaptionSettings(search, clock = null) {
+    const params = new URLSearchParams(search);
+    if (String(params.get('caption') ?? '').toLowerCase() !== 'location') return null;
+    const corners = ['bl', 'br', 'tl', 'tr'];
+    const wanted = String(params.get('captionpos') ?? '').toLowerCase();
+    const corner = corners.includes(wanted) ? wanted : (clock && clock.corner === 'bl' ? 'br' : 'bl');
+    return { kind: 'location', corner };
+}
+async function locationCaptionFor(file, signal, deps = {}) {
+    if (!isImageFile(file)) return '';
+    try {
+        const position = await (deps.readGps ?? readPhotoGps)(file, signal);
+        if (!position) return '';
+        const index = await (deps.loadIndex ?? loadPlaceIndex)();
+        return formatPlaceName(lookupPlace(index, position.latitude, position.longitude));
+    } catch { return ''; }
+}
+function setupLocationCaption(settings, parentEl, deps = {}) {
+    if (!settings || !parentEl) return null;
+    const doc = deps.doc ?? document;
+    const resolve = deps.resolve ?? locationCaptionFor;
+    const el = doc.createElement('div');
+    el.id = 'frame-caption';
+    el.setAttribute('aria-hidden', 'true');
+    // Same look as the clock; fades in once the place is known and out when the photo changes.
+    if (el.style) {
+        const edge = '2.2vmin';
+        el.style.cssText = 'position:absolute;z-index:5;pointer-events:none;user-select:none;display:flex;align-items:center;gap:.45em;' +
+            `${settings.corner[0] === 't' ? 'top' : 'bottom'}:${edge};${settings.corner[1] === 'l' ? 'left' : 'right'}:${edge};` +
+            'max-width:60vw;padding:.15em .8em .15em .6em;border-radius:999px;background:rgba(0,0,0,.38);color:rgba(255,255,255,.92);' +
+            'font:500 clamp(14px,2.6vmin,38px)/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;' +
+            'letter-spacing:.02em;text-shadow:0 1px 4px rgba(0,0,0,.7);opacity:0;transition:opacity .6s ease;';
+        el.style.opacity = '0';
+    }
+    const icon = doc.createElement('span');
+    // A small map pin (fixed markup, no photo data in it); emoji would be missing on a bare Raspberry Pi.
+    icon.innerHTML = '<svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" style="display:block"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>';
+    const text = doc.createElement('span');
+    el.appendChild(icon); el.appendChild(text);
+    parentEl.appendChild(el);
+    const cache = new Map();
+    let controller = null, token = 0;
+    const hide = () => { if (el.style) el.style.opacity = '0'; };
+    // `files` is the photo on screen (or both photos of a pair). Several places are joined with " · ".
+    const show = files => {
+        const mine = ++token;
+        controller?.abort();
+        hide();
+        const list = (files || []).filter(Boolean);
+        if (!list.length) return Promise.resolve('');
+        controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const signal = controller?.signal;
+        return Promise.all(list.map(async file => {
+            if (cache.has(file)) return cache.get(file);
+            const name = await resolve(file, signal);
+            if (!signal?.aborted) {
+                cache.set(file, name);
+                if (cache.size > 200) cache.delete(cache.keys().next().value);
+            }
+            return name;
+        })).then(names => {
+            const unique = [...new Set(names.filter(Boolean))];
+            const caption = unique.join(' · ');
+            if (mine !== token) return caption;
+            text.textContent = caption;
+            if (caption && el.style) el.style.opacity = '1';
+            return caption;
+        });
+    };
+    return { el, show, hide };
+}
+const locationCaption = setupLocationCaption(parseCaptionSettings(location.search, parseClockSettings(location.search)), viewport);
+
+// Local patch: two portrait photos side by side (enable with ?pair=1).
+// When the photo about to be shown is portrait, a second portrait photo is found and both are drawn onto
+// one canvas, which is then handed to the normal viewer as if it were a single picture. So fit/original
+// size, the blurred backdrop, the crossfade and the clock all work unchanged.
+//   - Orientation comes from the server-made WebP copy of each photo (small, EXIF rotation already applied;
+//     see FOLDERFRAME_THUMBNAIL_SIZE). If a copy is too small for the screen the original is used instead,
+//     except HEIC, which has no copy to fall back on (that photo is simply shown alone).
+//   - In order (not shuffled) the partner is the next photo in the folder if it is portrait too.
+//   - When shuffled, the partner is picked from the photos not shown yet (newest first when ?newest=N is on)
+//     and is counted as shown, so it will not come round again straight away.
+//   - Next skips over the partner, Previous returns to the whole pair. `pairRecord` remembers each choice
+//     so going back and forward shows the same pairs. Videos, GIFs and landscape photos are always shown alone.
+const PAIR_PORTRAIT_RATIO = 1.1;   // height / width a photo needs to count as portrait (squares stay single)
+const PAIR_MAX_PROBES = 8;         // how many candidates are checked at once when shuffled
+const PAIR_IMAGE_CACHE_LIMIT = 12; // decoded photos kept so the next pair is ready quickly
+function parsePairSettings(search) {
+    return ['1', 'true', 'on', 'yes'].includes(String(new URLSearchParams(search).get('pair') ?? '').toLowerCase());
+}
+const pairEnabled = parsePairSettings(location.search);
+function isPortraitSize(width, height) { return width > 0 && height > width * PAIR_PORTRAIT_RATIO; }
+function isPairable(file) { return isImageFile(file) && !/\.gif$/i.test(file); }
+const pairImageCache = new Map(); // file -> Promise<HTMLImageElement | null>
+function loadPairImage(file, deps = {}) {
+    if (pairImageCache.has(file)) return pairImageCache.get(file);
+    const makeImage = deps.makeImage ?? (() => new Image());
+    const thumbnailUrl = deps.thumbnailUrl ?? persistentThumbnailUrl;
+    const wanted = deps.wantedEdge ?? Math.min(1600, Math.max(window.innerHeight || 0, 1));
+    const attempt = url => new Promise(resolve => {
+        const image = makeImage();
+        const timer = setTimeout(() => finish(null), 10000);
+        const finish = result => { clearTimeout(timer); image.onload = image.onerror = null; resolve(result); };
+        image.onload = () => finish(image.naturalWidth && image.naturalHeight ? image : null);
+        image.onerror = () => finish(null);
+        image.src = url;
+    });
+    const promise = (async () => {
+        const thumb = thumbnailUrl(file);
+        let image = thumb ? await attempt(thumb) : null;
+        // A copy smaller than the screen would look soft: use the original where the browser can decode it.
+        if ((!image || Math.max(image.naturalWidth, image.naturalHeight) < wanted) && !isHeicFile(file)) {
+            image = (await attempt(file)) || image;
+        }
+        return image;
+    })();
+    pairImageCache.set(file, promise);
+    if (pairImageCache.size > PAIR_IMAGE_CACHE_LIMIT) pairImageCache.delete(pairImageCache.keys().next().value);
+    promise.then(image => { if (!image && pairImageCache.get(file) === promise) pairImageCache.delete(file); }); // retry failures later
+    return promise;
+}
+// Files that may be the partner of `current`, best first.
+function pairCandidates(current, { files, index, shuffle, seen, newestCount = 0, sortMode: mode = '', random = Math.random }) {
+    if (files.length < 2) return [];
+    if (!shuffle) {
+        // No wrapping: the last photo of the folder is shown alone rather than paired with the first.
+        const next = files[index + 1];
+        return next && next !== current && isPairable(next) ? [next] : [];
+    }
+    const out = [];
+    const pool = files.filter(file => file !== current && !seen.has(file) && isPairable(file));
+    if (mode === 'newest' && newestCount) {
+        for (const file of files.slice(0, newestCount)) {
+            if (out.length >= PAIR_MAX_PROBES) break;
+            if (file !== current && !seen.has(file) && isPairable(file)) out.push(file);
+        }
+    }
+    while (out.length < PAIR_MAX_PROBES && pool.length) {
+        const pick = Math.floor(random() * pool.length);
+        const file = pool.splice(pick, 1)[0];
+        if (!out.includes(file)) out.push(file);
+    }
+    return out;
+}
+// Decide what to show for `file`: null (alone) or { partner, images: [leadImage, partnerImage] }.
+// `forced` is a partner chosen earlier (replaying history); `decide` is false when no new choice may be made.
+async function resolvePair(file, { forced, decide, context }, deps = {}) {
+    if (!isPairable(file)) return null;
+    const load = deps.loadImage ?? loadPairImage;
+    const lead = await load(file);
+    if (!lead || !isPortraitSize(lead.naturalWidth, lead.naturalHeight)) return null;
+    const list = forced ? [forced] : decide ? (deps.candidates ?? pairCandidates)(file, context) : [];
+    const images = await Promise.all(list.map(candidate => load(candidate)));
+    const at = images.findIndex(image => image && isPortraitSize(image.naturalWidth, image.naturalHeight));
+    return at < 0 ? null : { partner: list[at], images: [lead, images[at]] };
+}
+// Draw the two photos side by side, same height, a thin gap between (transparent, so a blurred backdrop
+// shows through). Returns { url } for an object URL the caller must revoke, or null.
+async function composePair(images, deps = {}) {
+    const doc = deps.doc ?? document;
+    const canvas = doc.createElement('canvas');
+    const height = Math.min(2048, Math.max(...images.map(image => image.naturalHeight)));
+    const widths = images.map(image => Math.max(1, Math.round(image.naturalWidth * height / image.naturalHeight)));
+    const gap = Math.max(8, Math.round(height * 0.02));
+    canvas.width = widths[0] + gap + widths[1];
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.drawImage(images[0], 0, 0, widths[0], height);
+    context.drawImage(images[1], widths[0] + gap, 0, widths[1], height);
+    const toBlob = type => new Promise(resolve => canvas.toBlob(resolve, type, 0.9));
+    let blob = await toBlob('image/webp');          // keeps the transparent gap, and is quick to encode
+    if (!blob || blob.type !== 'image/webp') blob = await toBlob('image/png');
+    canvas.width = canvas.height = 0;                 // release the pixels
+    return blob ? { url: (deps.createObjectURL ?? URL.createObjectURL.bind(URL))(blob) } : null;
+}
+const pairRecord = new Map(); // lead file -> partner file, or null when it was shown alone
+let currentPair = null;       // { lead, partner } while a pair is on screen
+function rememberPair(lead, partner) {
+    pairRecord.delete(lead);
+    pairRecord.set(lead, partner);
+    if (pairRecord.size > 400) pairRecord.delete(pairRecord.keys().next().value);
+}
+// Where Next goes in folder order: past the partner when a pair is showing.
+function sequentialNextIndex(files, index, pair) {
+    if (pair && pair.lead === files[index]) {
+        const at = files.indexOf(pair.partner);
+        if (at >= 0) return at + 1;
+    }
+    return index + 1;
+}
+// Where Previous goes in folder order: { index, solo }. A recorded pair ending just before is shown whole.
+function sequentialPrevTarget(files, index, record) {
+    const n = files.length;
+    const target = ((index - 1) % n + n) % n;
+    const before = ((target - 1) % n + n) % n;
+    if (n > 2 && record.get(files[before]) === files[target]) return { index: before, solo: false };
+    return { index: target, solo: !record.has(files[target]) };
+}
+
 const video = $('gallery-video');
 const mediaTitle = $('media-title');
 const mediaIndex = $('media-index');
@@ -1267,6 +1762,8 @@ async function loadConfiguration() {
     galleryViewMode = startupSettings.view;
     sortMode = startupSettings.sort;
     sortDateSource = startupSettings.sortDateSource;
+    // Local patch: ?newest=<N> needs the list sorted newest first (see pickNewestFirst).
+    if (newestFirstCount) sortMode = 'newest';
     slideshowInterval = startupSettings.interval;
     imageMode = startupSettings.imageMode;
     shuffleEnabled = startupSettings.shuffle;
@@ -3494,7 +3991,7 @@ function enterFullScreenViewer(index) {
     if (openingViewer) showUI();
 }
 
-function showMedia(index, { preservePhotoInfo = false } = {}) {
+function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
     if (!mediaFiles.length) return;
     const keepPhotoInfoOpen = preservePhotoInfo && !photoInfoPanel.hidden;
     if (keepPhotoInfoOpen) {
@@ -3520,8 +4017,13 @@ function showMedia(index, { preservePhotoInfo = false } = {}) {
     cancelSlideshowTimer();
     currentIndex = (index + mediaFiles.length) % mediaFiles.length;
     const filepath = mediaFiles[currentIndex];
+    // Local patch: update the location caption for this photo (cleared for videos). With ?pair=1 the
+    // caption waits until it is known whether a second photo is shown beside this one.
+    const pairPending = pairEnabled && isPairable(filepath);
+    currentPair = null;
+    locationCaption?.show(isImageFile(filepath) && !pairPending ? [filepath] : []);
     const filename = decodeURIComponent(filepath.split('/').pop());
-    const displayName = galleryViewMode === 'all'
+    let displayName = galleryViewMode === 'all'
         ? settingsApi.relativeMediaPath(activeSource, filepath)
         : filename;
 
@@ -3638,7 +4140,7 @@ function showMedia(index, { preservePhotoInfo = false } = {}) {
         };
         img.onerror = async () => {
             if (!isCurrent()) return;
-            if (session.heicPreflight) return; // Local patch: ignore the stray error from clearing src while the WebP copy is checked
+            if (session.heicPreflight || session.pairPreflight) return; // Local patch: ignore the stray error from clearing src while the WebP copy / a photo pair is prepared
             if (isHeicFile(filepath)) {
                 if (session.heicFallbackAttempted) return showMediaError('heic', filepath);
                 session.heicFallbackAttempted = true;
@@ -3692,13 +4194,52 @@ function showMedia(index, { preservePhotoInfo = false } = {}) {
         const startNativeLoad = source => queueNativeImageSource(img, source, session.controller.signal, {
             priority: NATIVE_IMAGE_PRIORITY.viewer, onStart: watch
         });
-        if (isHeicFile(filepath) && persistentThumbnailUrl(filepath)) {
-            // Local patch: prefer the large WebP copy; any failure falls back to the normal HEIC route.
-            // (With no thumbnail configured nothing changes: the original loads immediately.)
-            session.heicPreflight = true;
-            heicDisplaySource(filepath, session.controller.signal)
-                .then(copy => { session.heicPreflight = false; if (isCurrent()) startNativeLoad(copy || filepath); });
-        } else startNativeLoad(filepath);
+        const startSingle = () => {
+            if (isHeicFile(filepath) && persistentThumbnailUrl(filepath)) {
+                // Local patch: prefer the large WebP copy; any failure falls back to the normal HEIC route.
+                // (With no thumbnail configured nothing changes: the original loads immediately.)
+                session.heicPreflight = true;
+                heicDisplaySource(filepath, session.controller.signal)
+                    .then(copy => { session.heicPreflight = false; if (isCurrent()) startNativeLoad(copy || filepath); });
+            } else startNativeLoad(filepath);
+        };
+        if (pairPending && !solo && mediaFiles.length > 1) {
+            // Local patch (?pair=1): find a partner and show both as one picture; on any problem show the photo alone.
+            session.pairPreflight = true;
+            const recorded = pairRecord.has(filepath) ? pairRecord.get(filepath) : undefined;
+            const forced = recorded && mediaFiles.includes(recorded) ? recorded : null;
+            const lastInHistory = !shuffleEnabled || shuffleHistoryIndex === shuffleHistory.length - 1;
+            const context = { files: mediaFiles, index: currentIndex, shuffle: shuffleEnabled, seen: new Set(shuffleHistory),
+                newestCount: newestFirstCount, sortMode };
+            const decide = recorded === undefined && lastInHistory;
+            (recorded === null ? Promise.resolve(null) : resolvePair(filepath, { forced, decide, context }).catch(() => null))
+                .then(async pair => {
+                    const composite = pair ? await composePair(pair.images).catch(() => null) : null;
+                    session.pairPreflight = false;
+                    if (!isCurrent()) { if (composite) URL.revokeObjectURL(composite.url); return; }
+                    if (!composite) {
+                        if (recorded === undefined && decide) rememberPair(filepath, null);
+                        locationCaption?.show([filepath]);
+                        return startSingle();
+                    }
+                    session.controller.signal.addEventListener('abort', () => URL.revokeObjectURL(composite.url), { once: true });
+                    rememberPair(filepath, pair.partner);
+                    currentPair = { lead: filepath, partner: pair.partner };
+                    // The partner counts as shown: put it straight after the lead in the shuffle history.
+                    if (shuffleEnabled && shuffleHistory[shuffleHistoryIndex] === filepath && shuffleHistory[shuffleHistoryIndex + 1] !== pair.partner) {
+                        shuffleHistory = shuffleHistory.filter(file => file !== pair.partner);
+                        shuffleHistoryIndex = shuffleHistory.indexOf(filepath);
+                        shuffleHistory.splice(shuffleHistoryIndex + 1, 0, pair.partner);
+                    }
+                    displayName = `${displayName} + ${decodeURIComponent(pair.partner.split('/').pop())}`;
+                    mediaTitle.textContent = displayName;
+                    locationCaption?.show([filepath, pair.partner]);
+                    startNativeLoad(composite.url);
+                });
+        } else {
+            locationCaption?.show([filepath]);
+            startSingle();
+        }
     } else {
         playVideoSource(filepath);
     }
@@ -3831,8 +4372,10 @@ function showShuffleHistoryEntry({ preservePhotoInfo = false } = {}) {
 }
 
 function nextMedia({ preservePhotoInfo = false } = {}) {
-    if (!shuffleEnabled || mediaFiles.length <= 1) return showMedia(currentIndex + 1, { preservePhotoInfo });
+    if (!shuffleEnabled || mediaFiles.length <= 1) return showMedia(sequentialNextIndex(mediaFiles, currentIndex, currentPair), { preservePhotoInfo });
     ensureShuffleHistory();
+    // Local patch (?pair=1): the partner of the pair on screen has been shown already, so step over it.
+    if (currentPair && currentPair.lead === shuffleHistory[shuffleHistoryIndex] && shuffleHistory[shuffleHistoryIndex + 1] === currentPair.partner) shuffleHistoryIndex++;
     if (shuffleHistoryIndex < shuffleHistory.length - 1) {
         shuffleHistoryIndex++;
         showShuffleHistoryEntry({ preservePhotoInfo });
@@ -3840,8 +4383,20 @@ function nextMedia({ preservePhotoInfo = false } = {}) {
     }
     const seen = new Set(shuffleHistory);
     let candidates = mediaFiles.filter(file => file !== mediaFiles[currentIndex] && !seen.has(file));
+    // Local patch (?newest=<N>): once every photo has been shown, begin a new round so that the newest
+    // photos lead again. (Upstream just keeps picking at random from everything.)
+    if (!candidates.length && newestFirstCount) {
+        const current = mediaFiles[currentIndex];
+        shuffleHistory = [current];
+        if (currentPair && currentPair.lead === current && mediaFiles.includes(currentPair.partner)) shuffleHistory.push(currentPair.partner);
+        shuffleHistoryIndex = shuffleHistory.length - 1;
+        seen.clear(); shuffleHistory.forEach(file => seen.add(file));
+        candidates = mediaFiles.filter(file => !seen.has(file));
+    }
     if (!candidates.length) candidates = mediaFiles.filter(file => file !== mediaFiles[currentIndex]);
-    const next = candidates[Math.floor(Math.random() * candidates.length)];
+    // Local patch (?newest=<N>): the newest photos not yet shown this round come before the random pick.
+    const next = (sortMode === 'newest' ? pickNewestFirst(mediaFiles, mediaFiles[currentIndex], seen, newestFirstCount) : null) ||
+        candidates[Math.floor(Math.random() * candidates.length)];
     if (!next) return;
     shuffleHistory.push(next);
     if (shuffleHistory.length > SHUFFLE_HISTORY_LIMIT) shuffleHistory.shift();
@@ -3850,10 +4405,16 @@ function nextMedia({ preservePhotoInfo = false } = {}) {
 }
 
 function prevMedia({ preservePhotoInfo = false } = {}) {
-    if (!shuffleEnabled || mediaFiles.length <= 1) return showMedia(currentIndex - 1, { preservePhotoInfo });
+    if (!shuffleEnabled || mediaFiles.length <= 1) {
+        if (!pairEnabled) return showMedia(currentIndex - 1, { preservePhotoInfo });
+        const target = sequentialPrevTarget(mediaFiles, currentIndex, pairRecord); // Local patch (?pair=1)
+        return showMedia(target.index, { preservePhotoInfo, solo: target.solo });
+    }
     ensureShuffleHistory();
     if (shuffleHistoryIndex <= 0) return;
     shuffleHistoryIndex--;
+    // Local patch (?pair=1): landing on the partner of an earlier pair means going back to the whole pair.
+    if (shuffleHistoryIndex > 0 && pairRecord.get(shuffleHistory[shuffleHistoryIndex - 1]) === shuffleHistory[shuffleHistoryIndex]) shuffleHistoryIndex--;
     showShuffleHistoryEntry({ preservePhotoInfo });
 }
 
