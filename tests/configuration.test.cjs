@@ -3929,20 +3929,20 @@ test('local patch: blur backdrop paints a small copy of a loaded photo and hides
 test('local patch: parseBlurSettings picks soft or kiosk mode and an optional strength', async () => {
     const app = await boot();
     const parse = search => app.context.parseBlurSettings(search);
-    for (const off of ['', '?blur=0', '?blur=', '?blur=yes', '?other=1', '?bluramount=20']) assert.equal(parse(off), null, off);
-    const soft = parse('?blur=1');
+    for (const off of ['', '?blur=0', '?blur=1', '?blur=', '?blur=yes', '?other=1', '?bluramount=20']) assert.equal(parse(off), null, off);
+    const soft = parse('?blur=soft');
     assert.equal(soft.mode, 'soft'); assert.equal(soft.edge, 96); assert.equal(soft.amount, 28);
     assert.equal(soft.dim, 0.55); assert.equal(soft.zoom, 1.25);
-    assert.equal(parse('?blur=soft').mode, 'soft');
+    assert.equal(parse('?blur=SOFT').mode, 'soft');
     const kiosk = parse('?album=Library&tv=1&blur=KIOSK');
     assert.equal(kiosk.mode, 'kiosk'); assert.equal(kiosk.edge, 640); assert.equal(kiosk.amount, 10);
     assert.ok(kiosk.dim > soft.dim, 'kiosk look is lighter');
     assert.equal(parse('?blur=kiosk&bluramount=20').amount, 20);
-    assert.equal(parse('?blur=1&bluramount=0').amount, 0);
+    assert.equal(parse('?blur=soft&bluramount=0').amount, 0);
     assert.equal(parse('?blur=kiosk&bluramount=500').amount, 100, 'capped at 100');
     for (const bad of ['abc', '-5', '1.5', '', '1e2']) assert.equal(parse(`?blur=kiosk&bluramount=${bad}`).amount, 10, bad);
     assert.ok(parse('?blur=kiosk&bluramount=100').zoom >= 1.5, 'zoom grows so the blur edge stays off screen');
-    assert.equal(parse('?blur=1&bluramount=10').zoom, 1.25, 'soft keeps its own zoom');
+    assert.equal(parse('?blur=soft&bluramount=10').zoom, 1.25, 'soft keeps its own zoom');
 });
 
 test('local patch: kiosk blur paints a larger copy and sets its own blur and darkness', async () => {
@@ -4064,7 +4064,7 @@ test('local patch: without ?newest the shuffle behaves as upstream', async () =>
     assert.ok(!shown.includes('/photos/a.jpg'), 'never repeats a photo already shown in the round');
 });
 
-test('local patch: ?blur=1 does not break startup', async () => {
+test('local patch: the removed ?blur=1 does not break startup (and turns nothing on)', async () => {
     const app = await boot({ search: '?blur=1' });
     assert.equal(typeof app.context.setupBlurBackdrop, 'function');
 });
@@ -4073,7 +4073,7 @@ test('local patch: parseFadeMs accepts whole milliseconds and ignores bad values
     const app = await boot();
     const ms = search => app.context.parseFadeMs(search);
     assert.equal(ms('?fade=1200'), 1200);
-    assert.equal(ms('?album=Library&tv=1&fade=800&blur=1'), 800);
+    assert.equal(ms('?album=Library&tv=1&fade=800&blur=soft'), 800);
     assert.equal(ms('?fade=99999'), 10000, 'capped at 10 seconds');
     assert.equal(ms('?fade=0'), 0);
     for (const bad of ['', '?fade=', '?fade=abc', '?fade=-5', '?fade=1.5', '?fade=1e3', '?fade=123456', '?other=1']) {
@@ -4265,6 +4265,7 @@ test('local patch: ?caption=location settings', async () => {
     assert.equal(parse('?caption=location&captionpos=zz', null).corner, 'bl');
 });
 
+const tick2 = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
 test('local patch: the caption shows the resolved name, clears on change and ignores stale answers', async () => {
     const app = await boot();
     const doc = app.context.document;
@@ -4276,6 +4277,7 @@ test('local patch: the caption shows the resolved name, clears on change and ign
     assert.equal(caption.el.style.opacity, '0');
     const first = caption.show(['/p/a.jpg']);
     const second = caption.show(['/p/b.jpg']); // user moved on before a.jpg was resolved
+    await tick2(); // lookups start on the next tick
     pending['/p/a.jpg']('Old Place');
     pending['/p/b.jpg']('Keswick, England');
     await Promise.all([first, second]);
@@ -4283,14 +4285,17 @@ test('local patch: the caption shows the resolved name, clears on change and ign
     assert.equal(caption.el.style.opacity, '1');
     // no place: hidden
     const third = caption.show(['/p/c.jpg']);
+    await tick2();
     pending['/p/c.jpg']('');
     await third;
     assert.equal(caption.el.style.opacity, '0');
     // a pair of photos in different places shows both, the same place only once
     const pair = caption.show(['/p/d.jpg', '/p/e.jpg']);
+    await tick2();
     pending['/p/d.jpg']('Paris, France'); pending['/p/e.jpg']('Keswick, England');
     assert.equal(await pair, 'Paris, France · Keswick, England');
     const same = caption.show(['/p/f.jpg', '/p/g.jpg']);
+    await tick2();
     pending['/p/f.jpg']('Paris, France'); pending['/p/g.jpg']('Paris, France');
     assert.equal(await same, 'Paris, France');
     // results are cached: showing d.jpg again does not ask again
@@ -4446,4 +4451,51 @@ test('local patch: a new shuffle pick counts the partner as shown, and a newest-
     assert.deepEqual(history.slice(0, 2), ['/p/c.jpg', '/p/d.jpg'], 'new round starts with the pair still in view');
     assert.equal(history.length, 3);
     assert.ok(['/p/a.jpg', '/p/b.jpg'].includes(vm.runInContext('shown[0]', app.context)), 'next round begins with a newest photo not on screen');
+});
+
+// ---- Local patch: caption changes together with the photo ----
+test('local patch: the caption name can be looked up ahead of time without changing what is on screen', async () => {
+    const app = await boot();
+    const doc = app.context.document;
+    const parent = doc.createElement('div');
+    let asked = 0;
+    const caption = app.context.setupLocationCaption({ kind: 'location', corner: 'bl' }, parent, { resolve: async file => { asked++; return 'Keswick, England'; }, doc });
+    assert.equal(typeof caption.prepare, 'function');
+    await caption.prepare(['/p/a.jpg']);
+    assert.equal(caption.el.children[1].textContent ?? '', '', 'nothing shown yet');
+    assert.equal(caption.el.style.opacity, '0');
+    assert.equal(await caption.show(['/p/a.jpg']), 'Keswick, England');
+    assert.equal(caption.el.style.opacity, '1');
+    assert.equal(asked, 1, 'show reused the answer prepared earlier');
+    // a prepare and a show running at the same time share one lookup
+    const both = Promise.all([caption.prepare(['/p/b.jpg']), caption.show(['/p/b.jpg'])]);
+    await both;
+    assert.equal(asked, 2);
+    // a lookup that throws just means no caption
+    const failing = app.context.setupLocationCaption({ kind: 'location', corner: 'br' }, parent, { resolve: async () => { throw new Error('x'); }, doc });
+    assert.equal(await failing.show(['/p/c.jpg']), '');
+});
+
+test('local patch: the viewer shows the caption only once the new photo is displayed', async () => {
+    const app = await boot({ search: '?caption=location' });
+    vm.runInContext(`var events = []; locationCaption.show = files => { events.push(['show', Array.from(files)]); return Promise.resolve(''); };
+        locationCaption.prepare = files => { events.push(['prepare', Array.from(files)]); return Promise.resolve([]); };
+        mediaFiles = ['https://example.test/frame/photos/a.jpg', 'https://example.test/frame/photos/b.mp4']; enterFullScreenViewer(0);`, app.context);
+    const events = () => Array.from(vm.runInContext('events', app.context), e => [e[0], Array.from(e[1], f => f.split('/').pop())]);
+    assert.deepEqual(events(), [['prepare', ['a.jpg']]], 'looked up, but nothing changed on screen yet');
+    app.get('gallery-image').onload();
+    assert.deepEqual(events().slice(1), [['show', ['a.jpg']]], 'shown when the photo appears');
+    vm.runInContext('showMedia(1)', app.context);
+    assert.deepEqual(events().slice(2), [['prepare', []], ['show', []]], 'a video clears the caption when it starts');
+});
+
+test('local patch: a failed preview tile names its file', async () => {
+    const app = await boot({ empty: true });
+    app.context.badTile = app.context.document.createElement('button');
+    app.context.badImage = app.context.document.createElement('img');
+    app.context.badImage.alt = 'IMG_0042.HEIC';
+    vm.runInContext('watchThumbnail(badImage, badTile); badImage.onerror();', app.context);
+    const note = app.context.badTile.children.find(child => child.className === 'thumbnail-unavailable');
+    assert.ok(note, 'unavailable note added');
+    assert.equal(note.children[0].textContent, 'IMG_0042.HEIC');
 });

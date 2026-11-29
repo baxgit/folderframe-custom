@@ -16,7 +16,7 @@ The `main` branch is meant to stay a clean copy of upstream, so new releases can
 
 | URL option | What it does |
 |---|---|
-| `blur=soft` (or `blur=1`) | Fills the empty sides of photos that don't fill the screen (portrait photos on a landscape screen) with a **heavily blurred, darkened** copy of the photo: a calm wash of colour. |
+| `blur=soft` | Fills the empty sides of photos that don't fill the screen (portrait photos on a landscape screen) with a **heavily blurred, darkened** copy of the photo: a calm wash of colour. |
 | `blur=kiosk` | The same idea with a **lighter, sharper** blur, so the sides keep recognisable shapes from the photo. Closer to the look of Immich Kiosk. |
 | `bluramount=<0-100>` | Blur strength in pixels, for either mode. Defaults: 28 for `soft`, 10 for `kiosk`. |
 | `fade=<milliseconds>` | A **true crossfade** between photos, for example `fade=1500`. Upstream clears the old photo before the next one appears, which shows a black gap. With this option the old photo fades out while the new one fades in. Maximum 10000. Ignored if the system's "reduce motion" setting is on. |
@@ -62,6 +62,8 @@ http://<nas-ip>:8088/?album=Library&tv=1&interval=10&remember=0&blur=kiosk&fade=
 - The name is the **nearest listed place within 50 km**, written "Town, Region" in the UK, USA, Canada, Australia
   and New Zealand, and "Town, Country" elsewhere. Open countryside or sea more than 50 km from any listed place
   shows no caption.
+- The caption changes at the same moment as the photo, not before: the place is looked up while the photo loads,
+  and shown once the photo is on screen. It is cleared while a video plays or an error is shown.
 - With `pair=1` a pair shows both places, joined by a dot, or one name if they are the same.
 - The place data is from [GeoNames](https://www.geonames.org/) (CC BY 4.0); see `THIRD_PARTY_NOTICES.md`. It is a
   2015 snapshot, which is fine for towns. To rebuild it, see the header of `custom/tools/build_places.py`.
@@ -79,6 +81,8 @@ http://<nas-ip>:8088/?album=Library&tv=1&interval=10&remember=0&blur=kiosk&fade=
   back to the upstream route if the copy is missing or too small. On 12-megapixel test photos in desktop Chrome
   the first display dropped from about 1.7 s to 0.2 s and later photos from about 0.7 s to 0.01 s. It needs
   `FOLDERFRAME_THUMBNAIL_SIZE` set to about `2048` (see below).
+- **Named failed previews.** In the library (grid) view a tile whose preview cannot be loaded says "Preview
+  unavailable" as before, and now also shows the file's name underneath, so it can be traced.
 - **Quieter loading note.** The "Loading image..." note no longer flashes for every photo. It only appears if a
   load is still running after 2.5 seconds, and never in TV mode (`tv=1`).
 

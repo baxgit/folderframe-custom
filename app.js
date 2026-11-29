@@ -870,7 +870,7 @@ const container = $('media-container');
 const img = $('gallery-image');
 
 // Local patch: blurred backdrop behind photos that do not fill the screen.
-//   ?blur=1 or ?blur=soft  - small copy, heavy blur, darkened: a calm colour wash (the original look)
+//   ?blur=soft             - small copy, heavy blur, darkened: a calm colour wash
 //   ?blur=kiosk            - bigger copy, lighter blur, little darkening: the sides stay recognisable,
 //                            closer to Immich Kiosk's blurred background
 //   ?bluramount=<px>       - blur strength in CSS pixels (0-100) for either mode
@@ -883,7 +883,7 @@ const BLUR_PRESETS = {
 function parseBlurSettings(search) {
     const params = new URLSearchParams(search);
     const raw = String(params.get('blur') ?? '').toLowerCase();
-    const mode = raw === '1' || raw === 'soft' ? 'soft' : raw === 'kiosk' ? 'kiosk' : '';
+    const mode = raw === 'soft' ? 'soft' : raw === 'kiosk' ? 'kiosk' : ''; // (blur=1 was removed: one way to ask for each look)
     if (!mode) return null;
     const settings = { mode, ...BLUR_PRESETS[mode] };
     const amount = params.get('bluramount');
@@ -1436,36 +1436,42 @@ function setupLocationCaption(settings, parentEl, deps = {}) {
     const text = doc.createElement('span');
     el.appendChild(icon); el.appendChild(text);
     parentEl.appendChild(el);
-    const cache = new Map();
-    let controller = null, token = 0;
+    const cache = new Map(), inflight = new Map();
+    let token = 0;
     const hide = () => { if (el.style) el.style.opacity = '0'; };
+    // One lookup per photo, shared by prepare() and show(), remembered afterwards.
+    const nameFor = file => {
+        if (cache.has(file)) return Promise.resolve(cache.get(file));
+        if (!inflight.has(file)) {
+            inflight.set(file, Promise.resolve().then(() => resolve(file)).catch(() => '').then(name => {
+                inflight.delete(file);
+                cache.set(file, name || '');
+                if (cache.size > 200) cache.delete(cache.keys().next().value);
+                return name || '';
+            }));
+        }
+        return inflight.get(file);
+    };
+    const namesFor = files => Promise.all((files || []).filter(Boolean).map(nameFor));
+    // Look the names up ahead of time without touching what is on screen. The viewer calls this as soon as
+    // a photo starts loading, and show() once the photo is actually displayed, so the caption never
+    // changes before its photo does.
+    const prepare = files => namesFor(files);
     // `files` is the photo on screen (or both photos of a pair). Several places are joined with " · ".
     const show = files => {
         const mine = ++token;
-        controller?.abort();
         hide();
         const list = (files || []).filter(Boolean);
         if (!list.length) return Promise.resolve('');
-        controller = typeof AbortController === 'function' ? new AbortController() : null;
-        const signal = controller?.signal;
-        return Promise.all(list.map(async file => {
-            if (cache.has(file)) return cache.get(file);
-            const name = await resolve(file, signal);
-            if (!signal?.aborted) {
-                cache.set(file, name);
-                if (cache.size > 200) cache.delete(cache.keys().next().value);
-            }
-            return name;
-        })).then(names => {
-            const unique = [...new Set(names.filter(Boolean))];
-            const caption = unique.join(' · ');
+        return namesFor(list).then(names => {
+            const caption = [...new Set(names.filter(Boolean))].join(' · ');
             if (mine !== token) return caption;
             text.textContent = caption;
             if (caption && el.style) el.style.opacity = '1';
             return caption;
         });
     };
-    return { el, show, hide };
+    return { el, show, hide, prepare };
 }
 const locationCaption = setupLocationCaption(parseCaptionSettings(location.search, parseClockSettings(location.search)), viewport);
 
@@ -3315,6 +3321,12 @@ function watchThumbnail(element, item, videoThumbnail = false) {
         item.failedPreview = true;
         const fallback = document.createElement('span');
         fallback.className = 'thumbnail-unavailable'; fallback.textContent = 'Preview unavailable';
+        // Local patch: also say which file it is, so a missing preview can be traced without opening the tile.
+        if (element.alt) {
+            const name = document.createElement('small');
+            name.textContent = element.alt;
+            fallback.appendChild(name);
+        }
         item.appendChild(fallback);
     };
     // Native lazy images start their deadline only once in preload range.
@@ -4017,11 +4029,13 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
     cancelSlideshowTimer();
     currentIndex = (index + mediaFiles.length) % mediaFiles.length;
     const filepath = mediaFiles[currentIndex];
-    // Local patch: update the location caption for this photo (cleared for videos). With ?pair=1 the
-    // caption waits until it is known whether a second photo is shown beside this one.
+    // Local patch: location caption. The place is looked up now (prepare), but the caption on screen only
+    // changes when the new photo itself appears (img.onload below), or is cleared when a video starts or an
+    // error is shown. With ?pair=1 it waits until it is known whether a second photo is shown beside this one.
     const pairPending = pairEnabled && isPairable(filepath);
     currentPair = null;
-    locationCaption?.show(isImageFile(filepath) && !pairPending ? [filepath] : []);
+    let captionFiles = isImageFile(filepath) ? [filepath] : [];
+    if (!pairPending) locationCaption?.prepare(captionFiles);
     const filename = decodeURIComponent(filepath.split('/').pop());
     let displayName = galleryViewMode === 'all'
         ? settingsApi.relativeMediaPath(activeSource, filepath)
@@ -4049,6 +4063,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
     const playVideoSource = (source, livePhoto = false, objectUrl = null) => {
         if (!isCurrent()) { if (objectUrl) URL.revokeObjectURL(objectUrl); return; }
         clearWatchdog();
+        locationCaption?.show([]); // Local patch: no caption over a video
         img.onload = null; img.onerror = null; img.src = ''; img.style.display = 'none';
         container.classList.remove('grab-mode');
         reclassifiedVideoActive = livePhoto;
@@ -4135,6 +4150,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
             btnCopyLink.title = clipboardAvailable ? 'Copy displayed image' : 'Copy Image requires HTTPS or a trusted local context';
             setMediaLoading();
             img.style.display = 'block'; mediaTitle.textContent = displayName;
+            locationCaption?.show(captionFiles); // Local patch: the caption changes together with the photo
             applyImageRotation();
             if (slideshowPlaying) startSlideshowTimer();
         };
@@ -4219,7 +4235,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
                     if (!isCurrent()) { if (composite) URL.revokeObjectURL(composite.url); return; }
                     if (!composite) {
                         if (recorded === undefined && decide) rememberPair(filepath, null);
-                        locationCaption?.show([filepath]);
+                        locationCaption?.prepare(captionFiles);
                         return startSingle();
                     }
                     session.controller.signal.addEventListener('abort', () => URL.revokeObjectURL(composite.url), { once: true });
@@ -4233,11 +4249,12 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
                     }
                     displayName = `${displayName} + ${decodeURIComponent(pair.partner.split('/').pop())}`;
                     mediaTitle.textContent = displayName;
-                    locationCaption?.show([filepath, pair.partner]);
+                    captionFiles = [filepath, pair.partner];
+                    locationCaption?.prepare(captionFiles);
                     startNativeLoad(composite.url);
                 });
         } else {
-            locationCaption?.show([filepath]);
+            if (pairPending) locationCaption?.prepare(captionFiles); // (otherwise already looked up above)
             startSingle();
         }
     } else {
@@ -4248,6 +4265,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
 
 function showMediaError(kind, filepath, error) {
     stopViewerSession();
+    locationCaption?.show([]); // Local patch: no caption over an error message
     img.onload = null; img.onerror = null; img.src = '';
     video.onerror = null; video.onwaiting = null; video.onstalled = null;
     video.pause(); video.src = '';
