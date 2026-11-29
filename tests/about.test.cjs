@@ -82,3 +82,19 @@ test('closing aborts metadata and a stale response cannot overwrite a reopened p
     assert.equal(app.get('about-version').textContent, 'v1.2.3');
     app.get('about-dialog').close();
 });
+
+test('local patch: a custom build shows its version and links to its commit in the fork', async () => {
+    const revision = '20be422' + 'c'.repeat(33);
+    const custom = { schemaVersion: 1, version: 'v0.10.1+custom.20be422', revision, deploymentRevision: null };
+    assert.equal(normalizeBuildInfo(custom).version, 'v0.10.1+custom.20be422');
+    const app = harness(async () => ({ ok: true, text: async () => JSON.stringify(custom) }), true);
+    app.open(); await tick();
+    assert.equal(app.get('about-version').textContent, 'v0.10.1+custom.20be422');
+    assert.equal(app.get('about-revision').textContent, 'App revision ' + revision.slice(0, 12));
+    assert.equal(app.get('about-release-notes').href, 'https://github.com/baxgit/folderframe-custom/commit/' + revision);
+    assert.equal(app.get('about-release-notes').textContent, 'Changes in this build');
+    // an ordinary upstream version still links to its release page
+    const plain = harness(async () => ({ ok: true, text: async () => JSON.stringify(identity) }), true);
+    plain.open(); await tick();
+    assert.equal(plain.get('about-release-notes').textContent, 'Release notes');
+});

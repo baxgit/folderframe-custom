@@ -106,8 +106,9 @@ Photos added in the last minute or so use the slower HEIC route until their WebP
 ## How the image is built
 
 The published image is **not** built from source. `custom/Dockerfile` starts from the stock upstream image
-(`thegrog/folderframe`, pinned by digest so it can't change unexpectedly) and copies our `app.js` and
-`styles.css` over the originals, and adds `vendor/places.json` (the place-name list).
+(`thegrog/folderframe`, pinned by digest so it can't change unexpectedly) and copies our `app.js`, `styles.css` and
+`about.js` over the originals, adds `vendor/places.json` (the place-name list), and the `build-info.json` the
+workflow stamps with the build's version.
 
 `.github/workflows/custom-image.yml` runs on every push to the `custom` branch (or by hand from the Actions tab):
 
@@ -121,6 +122,12 @@ logging in. It contains no photos or secrets.
 
 To update the NAS after a new build: in Container Manager stop the project, choose Build/Pull, then start it.
 
+**Checking which build is running.** Open the menu in the viewer (or the gallery) and choose **About FolderFrame**.
+A custom build shows a version like `v0.10.1+custom.20be422`: the upstream release it is based on, then the first
+seven characters of our commit. Compare that with the latest commit on the `custom` branch on GitHub. The link
+under it, "Changes in this build", opens that commit. The build workflow writes this into `build-info.json`
+(`scripts/write_build_info.py`); if About still says "Development / unknown version" the image is not one of ours.
+
 ## Merging a newer upstream release
 
 1. On `main`, pull in the new upstream release; then merge `main` into `custom`.
@@ -128,7 +135,8 @@ To update the NAS after a new build: in Container Manager stop the project, choo
    `app.js` lists them all. Resolve any conflicts; our additions are self-contained blocks, apart from small edits in
    `scanDirectory`, `setMediaLoading` and `loadMedia`/`showMedia`.
 3. In `custom/Dockerfile`, change `UPSTREAM_IMAGE` to the digest of the new upstream image
-   (`docker buildx imagetools inspect thegrog/folderframe:<tag>`), choosing the linux/amd64 entry.
+   (`docker buildx imagetools inspect thegrog/folderframe:<tag>`), choosing the linux/amd64 entry, and set
+   `UPSTREAM_VERSION` in `.github/workflows/custom-image.yml` to that release so About shows the right base version.
 4. Run the tests (below) and push. The workflow builds the new image.
 
 ## Where the changes are
@@ -136,6 +144,7 @@ To update the NAS after a new build: in Container Manager stop the project, choo
 | File | Change |
 |---|---|
 | `app.js` | All feature code, each block marked "Local patch": `parseBlurSettings`, `setupBlurBackdrop`, `parseFadeMs`, `setupCrossfade`, `parseClockSettings`, `setupClock`, `heicDisplaySource`, the Live Photo filter in `scanDirectory`, the replacement `setMediaLoading`, the `startNativeLoad` wrapper in the image loader, `parseNewestFirstCount`/`pickNewestFirst` (and small edits in `loadConfiguration` and `nextMedia`), the location caption (`gpsFromTiff`, `readPhotoGps`, `lookupPlace`, `setupLocationCaption` and hooks in `showMedia`), and pairing (`resolvePair`, `composePair`, `pairRecord` and edits in `showMedia`, `nextMedia`, `prevMedia`). |
+| `about.js`, `tests/about.test.cjs` | The About dialog's link goes to the build's commit in our fork when the version is a `+custom.<commit>` one. |
 | `vendor/places.json`, `custom/tools/build_places.py` | Offline place-name list for the caption, and the script that makes it. |
 | `tests/fixtures/` | Tiny JPEG and HEIC photos with and without GPS, used by the caption tests (made with Pillow and pillow-heif). |
 | `styles.css` | Default styling for the blur backdrop and the crossfade snapshot. The clock is styled inline from `app.js`. |

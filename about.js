@@ -6,6 +6,11 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     'use strict';
     const repository = 'https://github.com/The-Grog/FolderFrame';
+    // Local patch (baxgit/folderframe-custom): the image build stamps build-info.json with a version like
+    // "v0.10.1+custom.20be422" and the full commit ID. For such a build the link under the version goes to
+    // that commit in our fork instead of an upstream release page, so it is easy to see what is running.
+    const customRepository = 'https://github.com/baxgit/folderframe-custom';
+    const customVersionPattern = /\+custom\.[0-9a-f]{7}$/i;
     const releasePattern = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
     const revisionPattern = /^[a-f0-9]{40}$/i;
     function normalizeBuildInfo(value) {
@@ -35,9 +40,10 @@
             const revision = get('about-revision');
             revision.textContent = info.revision ? `App revision ${info.revision.slice(0, 12)}` : '';
             revision.hidden = !info.revision;
-            get('about-release-notes').href = info.version
+            const customBuild = customVersionPattern.test(info.version || '') && Boolean(info.revision); // Local patch
+            get('about-release-notes').href = customBuild ? `${customRepository}/commit/${info.revision}` : info.version
                 ? `${repository}/releases/tag/${encodeURIComponent(info.version)}` : `${repository}/releases`;
-            get('about-release-notes').textContent = info.version ? 'Release notes' : 'All releases';
+            get('about-release-notes').textContent = customBuild ? 'Changes in this build' : info.version ? 'Release notes' : 'All releases';
             manual.value = formatVersionInfo(info);
         }
         async function load() {

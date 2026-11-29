@@ -8,6 +8,7 @@ on:
     paths:
       - app.js
       - styles.css
+      - about.js
       - vendor/places.json
       - custom/Dockerfile
       - .github/workflows/custom-image.yml
@@ -43,10 +44,14 @@ jobs:
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
+          UPSTREAM_VERSION: "0.10.1"
         run: |
           IMAGE="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/folderframe-custom"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          mkdir -p /tmp/ctx/vendor && cp app.js styles.css /tmp/ctx/ && cp vendor/places.json /tmp/ctx/vendor/
+          mkdir -p /tmp/ctx/vendor && cp app.js styles.css about.js /tmp/ctx/ && cp vendor/places.json /tmp/ctx/vendor/
+          # Shown in the About dialog as, for example, v0.10.1+custom.20be422 (upstream version + our commit).
+          # UPSTREAM_VERSION must match the release the Dockerfile's UPSTREAM_IMAGE digest belongs to.
+          python3 scripts/write_build_info.py --version "v${UPSTREAM_VERSION}+custom.${SHA::7}" --revision "$SHA" --output /tmp/ctx/build-info.json
           docker build --platform linux/amd64 \
             --build-arg CUSTOM_REVISION="$SHA" \
             -f custom/Dockerfile -t "$IMAGE:latest" -t "$IMAGE:${SHA::7}" /tmp/ctx
