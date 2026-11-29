@@ -121,6 +121,9 @@ The package must be set to **Public** (GitHub profile, Packages, Package setting
 logging in. It contains no photos or secrets.
 
 To update the NAS after a new build: in Container Manager stop the project, choose Build/Pull, then start it.
+`custom/compose.yaml` sets `pull_policy: always` so the `latest` image is downloaded again each time. If a NAS
+keeps the old image anyway, pin the tag instead (`image: ghcr.io/baxgit/folderframe-custom:<short commit>`);
+a tag it has never seen is always pulled.
 
 **Checking which build is running.** Open the menu in the viewer (or the gallery) and choose **About FolderFrame**.
 A custom build shows a version like `v0.10.1+custom.20be422`: the upstream release it is based on, then the first

@@ -5,6 +5,7 @@
 services:
   folderframe:
     image: ghcr.io/baxgit/folderframe-custom:latest
+    pull_policy: always   # re-download the image every time the project is started or built, so it follows the latest build
     container_name: folderframe
     restart: unless-stopped
     ports:
