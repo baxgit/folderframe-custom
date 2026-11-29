@@ -2643,10 +2643,23 @@ function setScanProgressBar(percent) {
     fill.style.width = value + '%';
 }
 
+// Local patch: the "Loading image..." note used to flash up for every photo. It now only appears when a
+// load is still running after MEDIA_LOADING_NOTE_DELAY_MS, and never in TV mode (a photo frame has no
+// one to read it). aria-busy and the text itself are still set immediately.
+let MEDIA_LOADING_NOTE_DELAY_MS = 2500;
+let mediaLoadingNoteTimer = null;
 function setMediaLoading(text = '') {
-    $('media-loading').hidden = !text || !controlsEnabled;
+    const note = $('media-loading');
+    clearTimeout(mediaLoadingNoteTimer);
+    mediaLoadingNoteTimer = null;
+    note.hidden = true;
     $('media-loading-text').textContent = text;
     container.setAttribute('aria-busy', String(Boolean(text)));
+    if (!text || !controlsEnabled || tvModeEnabled) return;
+    mediaLoadingNoteTimer = setTimeout(() => {
+        mediaLoadingNoteTimer = null;
+        if (!tvModeEnabled) note.hidden = false;
+    }, MEDIA_LOADING_NOTE_DELAY_MS);
 }
 
 function watchThumbnail(element, item, videoThumbnail = false) {

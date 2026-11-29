@@ -3030,8 +3030,17 @@ test('viewer arrow browsing does not reveal hidden controls or extend their idle
 
 test('viewer loading clears on image success, failure, and grid navigation', async () => {
     const app = await boot({ search: '?autoplay=1' });
-    assert.equal(app.get('media-loading').hidden, false);
+    const timers = new Map(); let id = 0;
+    app.context.setTimeout = (fn, delay) => { timers.set(++id, { fn, delay }); return id; };
+    app.context.clearTimeout = key => timers.delete(key);
+    const fireNote = () => { for (const [key, timer] of Array.from(timers)) { timers.delete(key); timer.fn(); } };
+    // Local patch: the note is held back so quick loads never flash it.
+    vm.runInContext("setMediaLoading('Loading image…')", app.context);
+    assert.equal(app.get('media-loading').hidden, true);
     assert.equal(app.get('media-loading-text').textContent, 'Loading image…');
+    assert.ok(Array.from(timers.values()).some(timer => timer.delay >= 1000));
+    fireNote();
+    assert.equal(app.get('media-loading').hidden, false);
     app.get('gallery-image').onload();
     assert.equal(app.get('media-loading').hidden, true);
     vm.runInContext('showMedia(0)', app.context);
@@ -3039,6 +3048,20 @@ test('viewer loading clears on image success, failure, and grid navigation', asy
     assert.equal(app.get('media-loading').hidden, true);
     vm.runInContext('showMedia(0); renderGridView()', app.context);
     assert.equal(app.get('media-loading').hidden, true);
+});
+
+test('loading note never flashes for quick loads and never shows in TV mode', async () => {
+    const app = await boot({ search: '?autoplay=1' });
+    const timers = new Map(); let id = 0;
+    app.context.setTimeout = (fn, delay) => { timers.set(++id, { fn, delay }); return id; };
+    app.context.clearTimeout = key => timers.delete(key);
+    vm.runInContext("setMediaLoading('Loading image…'); setMediaLoading()", app.context);
+    assert.equal(timers.size, 0);
+    assert.equal(app.get('media-loading').hidden, true);
+    vm.runInContext("tvModeEnabled = true; setMediaLoading('Loading image…')", app.context);
+    assert.equal(timers.size, 0);
+    assert.equal(app.get('media-loading').hidden, true);
+    assert.equal(app.get('media-loading-text').textContent, 'Loading image…');
 });
 
 test('video buffering is reported and controls-free loading stays invisible', async () => {
