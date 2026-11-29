@@ -4115,7 +4115,8 @@ test('local patch: setupCrossfade keeps the old frame on screen and fades it out
     const backdrop = canvas('backdrop');
     let observer = null; class Obs { constructor(cb) { observer = cb; } observe() {} }
     const timers = []; let reduced = false;
-    const deps = { doc, Observer: Obs, reducedMotion: () => reduced, backdrop: () => backdrop,
+    let videoUp = false;
+    const deps = { doc, Observer: Obs, reducedMotion: () => reduced, backdrop: () => backdrop, videoShowing: () => videoUp,
         setTimeout: (fn, ms) => { timers.push({ fn, ms, live: true }); return timers.length - 1; },
         clearTimeout: id => { if (timers[id]) timers[id].live = false; },
         drawFrame: () => { log.push(['snapshot']); } };
@@ -4163,6 +4164,15 @@ test('local patch: setupCrossfade keeps the old frame on screen and fades it out
     runTimers(60);
     hide(); assert.equal(ghost.hidden, false);
     runTimers(8000); assert.equal(ghost.hidden, true);
+
+    // a video follows a photo: no snapshot of that photo is kept, so it cannot flash after the video ends
+    show('blob:v1'); runTimers(60);
+    videoUp = true; hide();
+    assert.equal(ghost.hidden, true, 'no ghost behind a video');
+    videoUp = false;
+    show('blob:v2');
+    assert.equal(ghost.hidden, true, 'the photo after a video does not fade in over the older photo');
+    runTimers(60);
 
     // reduced motion: no ghost, no animation
     reduced = true; const before = log.filter(e => e[0] === 'animate').length;

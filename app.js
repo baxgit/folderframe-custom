@@ -959,6 +959,8 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
     const backdropOf = deps.backdrop ?? (() => doc.getElementById('blur-backdrop'));
     const later = deps.setTimeout ?? ((fn, delay) => setTimeout(fn, delay));
     const cancel = deps.clearTimeout ?? (id => clearTimeout(id));
+    // True while the video element is on screen (the photo is hidden because a video is playing).
+    const videoShowing = deps.videoShowing ?? (() => { try { return video.style.display === 'block'; } catch { return false; } });
     // Off unless ?fade=<ms> is given and the browser supports MutationObserver and the Web Animations API.
     if (!ms || !Observer || !viewportEl || typeof image.animate !== 'function') return null;
 
@@ -1032,6 +1034,9 @@ function setupCrossfade(image, viewportEl, ms, deps = {}) {
         lastShown = shown;
         // Respect the system "reduce motion" setting: no fading at all.
         if (reducedMotion()) { hideGhost(); return; }
+        // A video is taking over: do not keep the old photo's snapshot, or it would reappear for a moment
+        // between the end of the video and the next photo.
+        if (!shown && videoShowing()) { hideGhost(); cancel(snapTimer); snapKey = ''; return; }
         if (previous && snapKey === previous && ghost.hidden) showGhost(); // old photo is gone: keep its frame on screen
         if (!shown) return;
         for (const target of [image, backdropOf()]) {
