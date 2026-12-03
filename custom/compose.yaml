@@ -43,9 +43,9 @@ services:
     container_name: folderframe-converter
     restart: unless-stopped
     entrypoint: ["/bin/bash", "/scripts/convert.sh"]
-    cpus: 1.0              # leave the other core free for the NAS and the frame
     environment:
       INTERVAL: "300"      # look for new videos every 5 minutes
+      THREADS: "1"         # CPU threads for conversion; 1 keeps the NAS responsive (Synology cannot cap CPU with a compose limit)
       MIN_AGE: "120"       # wait until a file has been unchanged for 2 minutes (upload finished)
       MAXW: "1280"         # the frame's screen is 1280 x 800
       MAXH: "800"

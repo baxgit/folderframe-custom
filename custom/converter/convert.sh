@@ -14,6 +14,7 @@ MIN_AGE="${MIN_AGE:-120}"             # ignore files changed in the last N secon
 MAXW="${MAXW:-1280}"; MAXH="${MAXH:-800}"   # fit inside the frame's screen
 CRF="${CRF:-24}"                      # H.264 quality: lower is better and bigger (23-28 is sensible)
 PRESET="${PRESET:-veryfast}"
+THREADS="${THREADS:-1}"               # CPU threads ffmpeg may use. 1 leaves the NAS's other core free (Synology cannot cap CPU in compose)
 LIVE_MAX="${LIVE_MAX:-4}"             # a .mov shorter than this many seconds with a still beside it is a Live Photo clip
 ONCE="${ONCE:-0}"                     # 1 = one scan then exit (testing)
 
@@ -44,8 +45,8 @@ convert_one() {
     local vf_hdr="zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,$scale,format=yuv420p"
     local vf="$vf_plain"
     [[ "$hdr" == "arib-std-b67" || "$hdr" == "smpte2084" ]] && vf="$vf_hdr"   # iPhone HDR: tone-map so colours are not washed out
-    run() { nice -n 19 ffmpeg -nostdin -loglevel error -y -i "$f" -map 0:v:0 -map '0:a:0?' -vf "$1" \
-            -c:v libx264 -preset "$PRESET" -crf "$CRF" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart -f mp4 "$tmp"; }
+    run() { nice -n 19 ffmpeg -nostdin -loglevel error -y -threads "$THREADS" -i "$f" -filter_threads "$THREADS" -map 0:v:0 -map '0:a:0?' -vf "$1" \
+            -threads "$THREADS" -c:v libx264 -preset "$PRESET" -crf "$CRF" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart -f mp4 "$tmp"; }
     if run "$vf" || { [ "$vf" != "$vf_plain" ] && run "$vf_plain"; }; then
         touch -r "$f" "$tmp"                     # keep the original's date so date sorting and newest= still work
         mv -f "$tmp" "$out"

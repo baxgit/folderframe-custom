@@ -210,7 +210,7 @@ iPhone Settings > Camera > Formats > Most Compatible records new videos as H.264
 Live conversion maxes out a small NAS CPU. The `converter` service in `custom/compose.yaml` runs `convert.sh`
 in the `linuxserver/ffmpeg` image. Every few minutes it looks through the Frame folder and, for each video that
 a Pi browser cannot play well (HEVC, or wider than 1920 px), writes an H.264 copy that fits the 1280 x 800 screen,
-named `<original name>.frame.mp4`, beside the original, at low priority. It keeps the original's modified date,
+named `<original name>.frame.mp4`, beside the original, at low priority on one CPU thread (`THREADS`). It keeps the original's modified date,
 skips Live Photo clips, Synology `@eaDir` folders and files still being uploaded, tone-maps iPhone HDR, and does
 not retry a file that failed unless the file changes. Originals are never modified. The viewer hides an original
 once its `.frame.mp4` exists (and hides the copy of a Live Photo clip with the clip). To start over, delete the
