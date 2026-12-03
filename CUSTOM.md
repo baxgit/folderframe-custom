@@ -196,3 +196,11 @@ node --test tests/configuration.test.cjs tests/resilience.test.cjs tests/about.t
 
 MIT, the same as upstream. Copyright of the original project remains with The-Grog; see `LICENSE` and
 `THIRD_PARTY_NOTICES.md`.
+
+## Videos that play with a blank picture (HEVC on Pi Chromium)
+
+Raspberry Pi Chromium cannot decode HEVC (the iPhone default). It may play the sound and show nothing, without
+raising an error, so the stock fallback never fired. This build treats "metadata loaded but `videoWidth` is 0" as
+unsupported and switches to the compatible H.264 stream by itself. It needs `FOLDERFRAME_VIDEO_TRANSCODE: "true"`
+(the compose file in this folder sets it). Transcoding is software-only, so large 4K clips may stutter on a small NAS;
+iPhone Settings > Camera > Formats > Most Compatible records new videos as H.264 and avoids the transcode.

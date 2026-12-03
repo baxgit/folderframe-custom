@@ -65,7 +65,7 @@ function stopViewerSession() {
     viewerSession = null;
     // Cancel the browser request too, including a streamed server transcode.
     video.pause();
-    video.onended = video.onerror = video.onpause = null;
+    video.onended = video.onerror = video.onpause = video.onloadedmetadata = null;
     clearMediaSource(video);
     btnCompatiblePlayback.hidden = true;
 }
@@ -4097,7 +4097,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
     videoErrorOverlay.style.display = 'none';
     img.onload = null; img.onerror = null; img.style.display = 'none'; img.src = '';
     video.onended = null; video.ontimeupdate = null; video.onerror = null;
-    video.onwaiting = null; video.onstalled = null; video.oncanplay = null; video.onplaying = null;
+    video.onwaiting = null; video.onstalled = null; video.oncanplay = null; video.onplaying = null; video.onloadedmetadata = null;
     video.style.display = 'none'; video.pause(); video.src = '';
     mediaTitle.textContent = displayName;
     img.alt = filename;
@@ -4163,6 +4163,14 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
             const error = video.error;
             if ([3, 4].includes(error?.code) && await tryCompatiblePlayback()) return;
             if (isCurrent()) showMediaError(livePhoto ? 'live-photo' : 'video', filepath, error);
+        };
+        // Local patch: a browser that cannot decode the video codec (HEVC on Raspberry Pi Chromium) can
+        // play the audio and show a blank picture without raising any error. Treat "metadata loaded but
+        // no picture dimensions" as unsupported and switch to the compatible stream automatically.
+        video.onloadedmetadata = () => {
+            if (isCurrent() && session.videoMode === 'original' && video.videoWidth === 0 && video.videoHeight === 0) {
+                void tryCompatiblePlayback();
+            }
         };
         const playbackMode = session.videoMode;
         video.play().catch(err => {

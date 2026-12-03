@@ -19,7 +19,7 @@ services:
         source: /volume1/docker/folderframe/config
         target: /config
     environment:
-      FOLDERFRAME_VIDEO_TRANSCODE: "false"
+      FOLDERFRAME_VIDEO_TRANSCODE: "true"   # needed on the Pi: iPhone HEVC video is not decodable by Pi Chromium
       FOLDERFRAME_VIDEO_THUMBNAILS: "false"
       FOLDERFRAME_THUMBNAILS: "true"
       FOLDERFRAME_THUMBNAIL_SIZE: "2048"
