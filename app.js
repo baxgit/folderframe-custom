@@ -2487,7 +2487,8 @@ async function scanDirectory(folder = currentFolder, options = {}) {
     // within 2 seconds, because the clip and the still can be stamped a second apart.
     // Stand-alone videos are left alone. Upstream lists both files as separate items; this runs
     // after the folder's ignore rules so an ignored folder stays empty.
-    const baseOf = name => name.replace(/\.[^.]+$/, '').toLowerCase().replace(/^(img_)e(?=\d)/, '$1');
+    // A converted copy written by the NAS converter (IMG_1234.frame.mp4) counts as the same item as IMG_1234.MOV.
+    const baseOf = name => name.replace(/\.[^.]+$/, '').replace(/\.frame$/i, '').toLowerCase().replace(/^(img_)e(?=\d)/, '$1');
     const stampOf = name => {
         const match = /(?:^|[^0-9])(\d{4})(\d{2})(\d{2})[_ -]?(\d{2})(\d{2})(\d{2})(?:[^0-9]|$)/.exec(name);
         return match ? Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6]) : null;
@@ -2500,8 +2501,15 @@ async function scanDirectory(folder = currentFolder, options = {}) {
         const stamp = stampOf(name);
         if (stamp !== null) stillStamps.push(stamp);
     }
+    // Local patch: when a converted copy (X.frame.mp4) exists, hide the original video it was made from.
+    const convertedBases = new Set();
+    for (const name of files) if (/\.frame\.mp4$/i.test(name)) convertedBases.add(baseOf(name));
     for (const name of Array.from(files)) {
-        if (!/\.mov$/i.test(name)) continue;
+        if (/\.frame\.mp4$/i.test(name) || !isVideoFile(name)) continue;
+        if (convertedBases.has(baseOf(name))) files.delete(name);
+    }
+    for (const name of Array.from(files)) {
+        if (!/\.(mov|frame\.mp4)$/i.test(name)) continue;
         const stamp = stampOf(name);
         if (stillBaseNames.has(baseOf(name)) ||
             (stamp !== null && stillStamps.some(still => Math.abs(still - stamp) <= 2000))) files.delete(name);

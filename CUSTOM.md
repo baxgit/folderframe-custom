@@ -204,3 +204,14 @@ raising an error, so the stock fallback never fired. This build treats "metadata
 unsupported and switches to the compatible H.264 stream by itself. It needs `FOLDERFRAME_VIDEO_TRANSCODE: "true"`
 (the compose file in this folder sets it). Transcoding is software-only, so large 4K clips may stutter on a small NAS;
 iPhone Settings > Camera > Formats > Most Compatible records new videos as H.264 and avoids the transcode.
+
+## Converting videos once, in the background (`custom/converter/`)
+
+Live conversion maxes out a small NAS CPU. The `converter` service in `custom/compose.yaml` runs `convert.sh`
+in the `linuxserver/ffmpeg` image. Every few minutes it looks through the Frame folder and, for each video that
+a Pi browser cannot play well (HEVC, or wider than 1920 px), writes an H.264 copy that fits the 1280 x 800 screen,
+named `<original name>.frame.mp4`, beside the original, at low priority. It keeps the original's modified date,
+skips Live Photo clips, Synology `@eaDir` folders and files still being uploaded, tone-maps iPhone HDR, and does
+not retry a file that failed unless the file changes. Originals are never modified. The viewer hides an original
+once its `.frame.mp4` exists (and hides the copy of a Live Photo clip with the clip). To start over, delete the
+`.frame.mp4` files. Videos already in H.264 up to 1080p are left alone.

@@ -3886,6 +3886,21 @@ test('local patch: hides a .mov whose date-time stamp is within 2 s of a still, 
         'IMG_20260910_092229.HEIC', 'IMG_20261009_135300.MOV', 'IMG_20261010_135300.HEIC', 'IMG_E0042.HEIC'].sort());
 });
 
+test('local patch: a converted copy (X.frame.mp4) replaces its original video, and hides with a Live Photo', async () => {
+    const app = await boot();
+    const hrefs = ['IMG_0100.MOV', 'IMG_0100.frame.mp4',                       // converted: only the copy shows
+        'clip.mp4', 'clip.frame.mp4',                                         // original .mp4 hidden too
+        'IMG_0200.HEIC', 'IMG_0200.MOV', 'IMG_0200.frame.mp4',                // Live Photo: still only
+        'IMG_0300.MOV',                                                       // not converted yet: kept
+        'holiday.frame.mp4'];                                                 // copy whose original is gone: kept
+    app.context.DOMParser = class { parseFromString() {
+        return { querySelectorAll: () => hrefs.map(href => ({ getAttribute: () => href })) };
+    } };
+    const listing = await vm.runInContext("scanDirectory('Family', { bypassCache: true })", app.context);
+    const names = Array.from(listing.filePaths, p => decodeURIComponent(p.split('/').pop())).sort();
+    assert.deepEqual(names, ['IMG_0100.frame.mp4', 'clip.frame.mp4', 'IMG_0200.HEIC', 'IMG_0300.MOV', 'holiday.frame.mp4'].sort());
+});
+
 test('local patch: blur backdrop is off unless enabled and needs an observer and a parent', async () => {
     const app = await boot();
     const fake = () => ({ style: {}, src: '', currentSrc: '' });

@@ -1,6 +1,8 @@
 # FolderFrame (custom build) for Synology Container Manager.
 # Create these folders in File Station first (shared folder "docker"):
-#   /volume1/docker/folderframe/config   (thumbnails and app data)
+#   /volume1/docker/folderframe/config           (thumbnails and app data)
+#   /volume1/docker/folderframe/converter        (put convert.sh from custom/converter/ in here)
+#   /volume1/docker/folderframe/converter-state  (the converter's memory of failed files)
 # Then change the photos path below to your real Frame folder.
 services:
   folderframe:
@@ -19,7 +21,8 @@ services:
         source: /volume1/docker/folderframe/config
         target: /config
     environment:
-      FOLDERFRAME_VIDEO_TRANSCODE: "true"   # needed on the Pi: iPhone HEVC video is not decodable by Pi Chromium
+      # Live conversion is only a fallback now, for clips the converter below has not reached yet.
+      FOLDERFRAME_VIDEO_TRANSCODE: "true"
       FOLDERFRAME_VIDEO_THUMBNAILS: "false"
       FOLDERFRAME_THUMBNAILS: "true"
       FOLDERFRAME_THUMBNAIL_SIZE: "2048"
@@ -31,3 +34,30 @@ services:
       FOLDERFRAME_SLIDESHOW_INTERVAL: "10"
       FOLDERFRAME_SHUFFLE: "true"
       FOLDERFRAME_IMAGE_MODE: "fit"
+
+  # Converts videos the Pi cannot play (iPhone HEVC, or bigger than 1080p) once, in the background, into a small
+  # H.264 copy named <original>.frame.mp4 beside the original. Originals are never changed or deleted. FolderFrame
+  # hides the original once its copy exists. Check progress in Container Manager > Container > folderframe-converter > Log.
+  converter:
+    image: lscr.io/linuxserver/ffmpeg:latest
+    container_name: folderframe-converter
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/scripts/convert.sh"]
+    cpus: 1.0              # leave the other core free for the NAS and the frame
+    environment:
+      INTERVAL: "300"      # look for new videos every 5 minutes
+      MIN_AGE: "120"       # wait until a file has been unchanged for 2 minutes (upload finished)
+      MAXW: "1280"         # the frame's screen is 1280 x 800
+      MAXH: "800"
+      CRF: "24"            # quality: 23 better and bigger, 28 smaller
+    volumes:
+      - type: bind
+        source: /volume1/photo/Frame        # <- the same Frame folder, but read-write so copies can be written
+        target: /media/Library
+      - type: bind
+        source: /volume1/docker/folderframe/converter
+        target: /scripts
+        read_only: true
+      - type: bind
+        source: /volume1/docker/folderframe/converter-state
+        target: /state
