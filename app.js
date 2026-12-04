@@ -1625,6 +1625,56 @@ const btnCopyLink = $('btn-copy-link');
 const btnCopyFilename = $('btn-copy-filename');
 const btnViewerOptions = $('btn-viewer-options');
 const viewerOptionsMenu = $('viewer-options-menu');
+
+// Local patch: ?power=1 adds "Restart frame" and "Shut down frame" to the viewer menu. A web page cannot power off the
+// computer it runs on, so the buttons call a small helper service on the Pi (custom/pi/frame-power.py) that listens
+// on 127.0.0.1 only. The browser on any other device cannot reach it, so the buttons do nothing there. Each button
+// needs a second tap within 5 seconds to confirm. ?powerport= changes the helper's port (default 8099).
+function parsePowerSettings(search) {
+    const params = new URLSearchParams(search);
+    const enabled = ['1', 'true', 'on', 'yes'].includes(String(params.get('power') ?? '').toLowerCase());
+    const port = Number(params.get('powerport'));
+    return { enabled, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 8099 };
+}
+function setupPowerMenu(menu, beforeNode, settings, deps = {}) {
+    if (!settings?.enabled || !menu) return [];
+    const doc = deps.document ?? document;
+    const send = deps.fetch ?? ((url, init) => fetch(url, init));
+    const later = deps.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
+    const cancel = deps.clearTimeout ?? (id => clearTimeout(id));
+    const actions = [['restart', 'Restart frame', 'reboot', 'Restarting…'], ['shutdown', 'Shut down frame', 'shutdown', 'Shutting down…']];
+    return actions.map(([id, label, path, doneText]) => {
+        const button = doc.createElement('button');
+        button.id = `btn-power-${id}`;
+        button.type = 'button';
+        button.className = 'btn btn-secondary ff-btn';
+        button.setAttribute('role', 'menuitem');
+        const text = doc.createElement('span');
+        text.className = 'button-label';
+        text.textContent = label;
+        button.appendChild(text);
+        let armed = null;
+        button.addEventListener('click', async () => {
+            if (armed === null) {
+                text.textContent = 'Tap again to confirm';
+                armed = later(() => { armed = null; text.textContent = label; }, 5000);
+                return;
+            }
+            cancel(armed); armed = null;
+            text.textContent = 'Sending…';
+            try {
+                await send(`http://127.0.0.1:${settings.port}/${path}`, { method: 'POST', mode: 'no-cors' });
+                text.textContent = doneText;
+            } catch {
+                text.textContent = 'Power helper not reachable';
+                later(() => { text.textContent = label; }, 4000);
+            }
+        });
+        menu.insertBefore(button, beforeNode ?? null);
+        return button;
+    });
+}
+setupPowerMenu(viewerOptionsMenu, $('btn-about-viewer'), parsePowerSettings(location.search));
 const btnCompatiblePlayback = $('btn-compatible-playback');
 const btnPhotoInfo = $('btn-photo-info');
 const photoInfoDesktopSlot = $('photo-info-desktop-slot');

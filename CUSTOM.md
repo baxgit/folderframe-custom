@@ -235,3 +235,9 @@ render. To make this work for every video, the converter now also gives videos t
 Expect a new video to appear after roughly: the upload settling (`MIN_AGE`, 2 min) + the next scan (`INTERVAL`, up to 5
 min) + the conversion time. Without the option, nothing is hidden and the old behaviour applies. If the converter
 container is stopped, new videos simply stay hidden until it runs again.
+
+## Shut down / restart from the menu: `power=1`
+
+`&power=1` adds "Restart frame" and "Shut down frame" (each with a tap-again-to-confirm) to the viewer menu. They call
+a small helper service on the Pi that listens on 127.0.0.1 only; see `custom/pi/INSTALL.md`. `&powerport=` changes the
+helper's port (default 8099). Off unless `power=1` is in the URL.

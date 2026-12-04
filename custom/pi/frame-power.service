@@ -1,0 +1,11 @@
+[Unit]
+Description=Photo frame power helper (shutdown and restart for the FolderFrame menu)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/frame-power/frame-power.py
+Restart=always
+# Runs as root so it may power the Pi off, but it only listens on 127.0.0.1 and only runs two fixed commands.
+
+[Install]
+WantedBy=multi-user.target

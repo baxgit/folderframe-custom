@@ -3899,6 +3899,46 @@ test('local patch: convertedonly=1 hides videos until their .frame.mp4 copy exis
     assert.deepEqual(names, ['IMG_0100.frame.mp4', 'holiday.frame.mp4', 'photo.JPG'].sort());
 });
 
+test('local patch: power=1 adds confirm-first restart and shut down buttons that call the local helper', async () => {
+    const app = await boot();
+    const plain = value => JSON.parse(JSON.stringify(value));   // objects made inside the app's own context
+    assert.deepEqual(plain(app.context.parsePowerSettings('')), { enabled: false, port: 8099 });
+    assert.deepEqual(plain(app.context.parsePowerSettings('?power=1')), { enabled: true, port: 8099 });
+    assert.deepEqual(plain(app.context.parsePowerSettings('?power=yes&powerport=9000')), { enabled: true, port: 9000 });
+    assert.equal(app.context.parsePowerSettings('?power=1&powerport=99999').port, 8099);
+
+    const mk = () => { const el = { children: [], listeners: {}, attrs: {}, textContent: '',
+        appendChild(c) { this.children.push(c); }, setAttribute(k, v) { this.attrs[k] = v; },
+        addEventListener(n, f) { this.listeners[n] = f; } }; return el; };
+    const menu = { inserted: [], insertBefore(node, ref) { this.inserted.push([node, ref]); } };
+    const marker = {};
+    assert.equal(app.context.setupPowerMenu(menu, marker, { enabled: false, port: 8099 }, { document: { createElement: mk } }).length, 0);
+    assert.equal(menu.inserted.length, 0);
+
+    const calls = []; const timers = [];
+    const deps = { document: { createElement: mk }, fetch: async (url, init) => { calls.push([url, init.method]); },
+        setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; }, clearTimeout() {} };
+    const [restart, shutdown] = app.context.setupPowerMenu(menu, marker, { enabled: true, port: 8099 }, deps);
+    assert.equal(menu.inserted.length, 2);
+    assert.equal(menu.inserted[0][1], marker);
+    assert.equal(shutdown.children[0].textContent, 'Shut down frame');
+    await shutdown.listeners.click();                          // first tap only arms it
+    assert.equal(calls.length, 0);
+    assert.equal(shutdown.children[0].textContent, 'Tap again to confirm');
+    timers[0][0]();                                            // confirm window expires
+    assert.equal(shutdown.children[0].textContent, 'Shut down frame');
+    await shutdown.listeners.click(); await shutdown.listeners.click();
+    assert.deepEqual(calls, [['http://127.0.0.1:8099/shutdown', 'POST']]);
+    assert.equal(shutdown.children[0].textContent, 'Shutting down…');
+    await restart.listeners.click(); await restart.listeners.click();
+    assert.deepEqual(calls[1], ['http://127.0.0.1:8099/reboot', 'POST']);
+    // helper not running: shows a message instead of failing silently
+    const failing = app.context.setupPowerMenu({ insertBefore() {} }, null, { enabled: true, port: 1 },
+        { ...deps, fetch: async () => { throw new TypeError('Failed to fetch'); } });
+    await failing[1].listeners.click(); await failing[1].listeners.click();
+    assert.equal(failing[1].children[0].textContent, 'Power helper not reachable');
+});
+
 test('local patch: the page makes no render-blocking request to an outside host (frame VLAN has no internet)', () => {
     const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
     const head = html.slice(0, html.indexOf('</head>'));
