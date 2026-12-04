@@ -474,6 +474,10 @@ let shuffleEnabled = false, autoRefreshEnabled = true, tvModeEnabled = false;
 const SHUFFLE_HISTORY_LIMIT = 100;
 let shuffleHistory = [];
 let shuffleHistoryIndex = -1;
+// Local patch: the photos shown so far in the current shuffle round. A photo is not picked again until every other
+// photo has been shown (a shuffled deck), then a new round starts. (Upstream only avoids the last 100 photos shown.)
+let shuffleRound = new Set();
+let shuffleAvoid = new Set();   // the last few photos of the previous round: not picked again straight away
 let galleryViewMode = 'folders'; // 'folders' or 'all'
 let sortMode = 'filename';
 let sortDateSource = 'mtime';
@@ -4377,7 +4381,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
             const recorded = pairRecord.has(filepath) ? pairRecord.get(filepath) : undefined;
             const forced = recorded && mediaFiles.includes(recorded) ? recorded : null;
             const lastInHistory = !shuffleEnabled || shuffleHistoryIndex === shuffleHistory.length - 1;
-            const context = { files: mediaFiles, index: currentIndex, shuffle: shuffleEnabled, seen: new Set(shuffleHistory),
+            const context = { files: mediaFiles, index: currentIndex, shuffle: shuffleEnabled, seen: new Set(shuffleRound),
                 newestCount: newestFirstCount, sortMode };
             const decide = recorded === undefined && lastInHistory;
             (recorded === null ? Promise.resolve(null) : resolvePair(filepath, { forced, decide, context }).catch(() => null))
@@ -4398,6 +4402,7 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
                         shuffleHistory = shuffleHistory.filter(file => file !== pair.partner);
                         shuffleHistoryIndex = shuffleHistory.indexOf(filepath);
                         shuffleHistory.splice(shuffleHistoryIndex + 1, 0, pair.partner);
+                        shuffleRound.add(pair.partner);
                     }
                     displayName = `${displayName} + ${decodeURIComponent(pair.partner.split('/').pop())}`;
                     mediaTitle.textContent = displayName;
@@ -4498,6 +4503,8 @@ function scheduleErrorAdvance() {
 function clearShuffleHistory() {
     shuffleHistory = [];
     shuffleHistoryIndex = -1;
+    shuffleRound = new Set();
+    shuffleAvoid = new Set();
 }
 
 function resetShuffleHistory() {
@@ -4551,7 +4558,9 @@ function nextMedia({ preservePhotoInfo = false } = {}) {
         showShuffleHistoryEntry({ preservePhotoInfo });
         return;
     }
-    const seen = new Set(shuffleHistory);
+    shuffleRound.add(mediaFiles[currentIndex]);
+    if (currentPair && currentPair.lead === mediaFiles[currentIndex]) shuffleRound.add(currentPair.partner);
+    let seen = shuffleRound;
     let candidates = mediaFiles.filter(file => file !== mediaFiles[currentIndex] && !seen.has(file));
     // Local patch (?newest=<N>): once every photo has been shown, begin a new round so that the newest
     // photos lead again. (Upstream just keeps picking at random from everything.)
@@ -4560,14 +4569,27 @@ function nextMedia({ preservePhotoInfo = false } = {}) {
         shuffleHistory = [current];
         if (currentPair && currentPair.lead === current && mediaFiles.includes(currentPair.partner)) shuffleHistory.push(currentPair.partner);
         shuffleHistoryIndex = shuffleHistory.length - 1;
-        seen.clear(); shuffleHistory.forEach(file => seen.add(file));
+        shuffleRound = seen = new Set(shuffleHistory);
+        shuffleAvoid = new Set();
         candidates = mediaFiles.filter(file => !seen.has(file));
     }
-    if (!candidates.length) candidates = mediaFiles.filter(file => file !== mediaFiles[currentIndex]);
+    // Local patch: everyone has been shown, so start a new round in which every photo is due again. The last few photos
+    // of the old round are only kept out of the first few picks of the new one (none for a library of one or two).
+    const holdBack = Math.min(5, Math.floor((mediaFiles.length - 1) / 2));
+    if (!candidates.length) {
+        shuffleRound = seen = new Set();
+        shuffleAvoid = new Set([mediaFiles[currentIndex], ...(holdBack ? shuffleHistory.slice(-holdBack) : [])]);
+        candidates = mediaFiles.filter(file => file !== mediaFiles[currentIndex]);
+    }
+    if (shuffleRound.size < holdBack) {
+        const spaced = candidates.filter(file => !shuffleAvoid.has(file));
+        if (spaced.length) candidates = spaced;
+    }
     // Local patch (?newest=<N>): the newest photos not yet shown this round come before the random pick.
     const next = (sortMode === 'newest' ? pickNewestFirst(mediaFiles, mediaFiles[currentIndex], seen, newestFirstCount) : null) ||
         candidates[Math.floor(Math.random() * candidates.length)];
     if (!next) return;
+    shuffleRound.add(next);
     shuffleHistory.push(next);
     if (shuffleHistory.length > SHUFFLE_HISTORY_LIMIT) shuffleHistory.shift();
     shuffleHistoryIndex = shuffleHistory.length - 1;

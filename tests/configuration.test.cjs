@@ -4166,6 +4166,39 @@ test('local patch: ?newest=<N> sorts newest first and leads each shuffle round w
     assert.equal(shown[6], 'b', 'and continues in order');
 });
 
+test('local patch: shuffle is a deck - every photo is shown before any repeats, round after round', async () => {
+    const app = await boot({ search: '?shuffle=1' });
+    vm.runInContext(`mediaFiles = Array.from({ length: 20 }, (_, i) => '/photos/' + String.fromCharCode(97 + i) + '.jpg');
+        currentIndex = 0; shuffleEnabled = true; resetShuffleHistory();
+        var seed = 12345; Math.random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+        var shown = [mediaFiles[0]]; showMedia = index => { currentIndex = index; shown.push(mediaFiles[index]); };`, app.context);
+    for (let i = 0; i < 399; i++) vm.runInContext('nextMedia()', app.context);
+    const shown = Array.from(vm.runInContext('shown', app.context));
+    assert.equal(shown.length, 400);
+    assert.equal(new Set(shown.slice(0, 20)).size, 20, 'the first pass shows each photo exactly once');
+    const counts = new Map();
+    for (const file of shown) counts.set(file, (counts.get(file) ?? 0) + 1);
+    assert.equal(counts.size, 20);
+    assert.ok(Math.max(...counts.values()) - Math.min(...counts.values()) <= 1, 'every photo is shown the same number of times (20 rounds exactly)');
+    for (let i = 0; i < shown.length; i++) {
+        assert.ok(!shown.slice(Math.max(0, i - 5), i).includes(shown[i]), `photo ${i} is not a repeat of one of the last 5`);
+    }
+});
+
+test('local patch: the shuffle deck copes with one, two and growing libraries', async () => {
+    const app = await boot({ search: '?shuffle=1' });
+    vm.runInContext(`mediaFiles = ['/photos/a.jpg', '/photos/b.jpg'];
+        currentIndex = 0; shuffleEnabled = true; resetShuffleHistory();
+        var shown = []; showMedia = index => { currentIndex = index; shown.push(mediaFiles[index]); };`, app.context);
+    for (let i = 0; i < 4; i++) vm.runInContext('nextMedia()', app.context);
+    assert.deepEqual(Array.from(vm.runInContext('shown', app.context), f => f.slice(8, 9)), ['b', 'a', 'b', 'a']);
+    // a photo added by auto-refresh is picked before any repeats
+    vm.runInContext(`mediaFiles = ['/photos/a.jpg', '/photos/b.jpg', '/photos/c.jpg']; currentIndex = 0; shown.length = 0; resetShuffleHistory();
+        shuffleRound = new Set(['/photos/a.jpg', '/photos/b.jpg']);`, app.context);   // a and b already shown this round
+    vm.runInContext('nextMedia()', app.context);
+    assert.equal(vm.runInContext('shown', app.context)[0], '/photos/c.jpg');
+});
+
 test('local patch: without ?newest the shuffle behaves as upstream', async () => {
     const app = await boot({ search: '?shuffle=1' });
     assert.equal(vm.runInContext('sortMode', app.context), 'filename');
@@ -4568,7 +4601,7 @@ test('local patch: a new shuffle pick counts the partner as shown, and a newest-
         shuffleHistory = ['/p/a.jpg','/p/b.jpg','/p/c.jpg','/p/d.jpg']; shuffleHistoryIndex = 3;
         currentIndex = 2; // c on screen, d its partner: every photo has now been shown
         pairRecord.set('/p/c.jpg', '/p/d.jpg'); currentPair = { lead: '/p/c.jpg', partner: '/p/d.jpg' };
-        shuffleHistoryIndex = 2;
+        shuffleHistoryIndex = 2; shuffleRound = new Set(shuffleHistory);
         var shown = []; showMedia = (index) => { currentIndex = index; shown.push(mediaFiles[index]); };`, app.context);
     vm.runInContext('nextMedia()', app.context);
     const history = Array.from(vm.runInContext('shuffleHistory', app.context));

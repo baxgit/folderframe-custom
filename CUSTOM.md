@@ -254,3 +254,11 @@ Chromium will not start a video with sound until someone has touched or clicked 
 into a video used to show a "playback blocked" error. The viewer now retries muted automatically. Videos after a first
 tap play with sound again. To have sound from the very first video, start Chromium with
 `--autoplay-policy=no-user-gesture-required` (in `~/.config/labwc/autostart`).
+
+## Shuffle is a deck
+
+Upstream's shuffle only avoided the last 100 photos shown, and for a library of 100 or fewer it became plain random
+picking after the first pass, so some photos came round far more often than others. Now every photo is shown once, in
+random order, before any photo is shown a second time; then a new round starts. The last few photos of one round are
+kept out of the first few picks of the next so nothing repeats back-to-back at the join. Photos added by auto-refresh
+join the current round. A page reload starts a new round. `newest=<N>` rounds work as before.
