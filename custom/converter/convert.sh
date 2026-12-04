@@ -33,7 +33,7 @@ needs_conversion() {   # prints a reason if $1 should be converted, nothing if i
         local base="${f%.*}" ext
         for ext in heic HEIC heif HEIF jpg JPG jpeg JPEG; do [ -e "$base.$ext" ] && { echo ""; return 0; }; done
     fi
-    if [ "$codec" = "h264" ] && [ "$pix" = "yuv420p" ] && [ "${width:-0}" -le 1920 ]; then return 0; fi
+    if [ "$codec" = "h264" ] && [ "$pix" = "yuv420p" ] && [ "${width:-0}" -le 1920 ]; then echo native; return 0; fi
     echo "$codec ${width}px $pix"
 }
 
@@ -66,6 +66,13 @@ scan() {
         [ -e "$STATE/failed/$key" ] && continue
         reason=$(needs_conversion "$f")
         [ -z "$reason" ] && continue
+        if [ "$reason" = native ]; then
+            # Already plays on the Pi: give it a .frame.mp4 name with no re-encode and no extra disk space (hard link,
+            # or a plain copy if the link is refused). The frame (convertedonly=1) shows only .frame.mp4 files.
+            ln "$f" "$out" 2>/dev/null || { cp -p "$f" "${out%/*}/.${out##*/}.part" && mv -f "${out%/*}/.${out##*/}.part" "$out"; }
+            [ -e "$out" ] && log "ready:      $out (already H.264, linked)"
+            continue
+        fi
         log "converting: $f ($reason)"
         if convert_one "$f" "$out"; then
             log "done:       $out ($(du -h "$out" | cut -f1))"

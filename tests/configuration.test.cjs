@@ -3886,6 +3886,19 @@ test('local patch: hides a .mov whose date-time stamp is within 2 s of a still, 
         'IMG_20260910_092229.HEIC', 'IMG_20261009_135300.MOV', 'IMG_20261010_135300.HEIC', 'IMG_E0042.HEIC'].sort());
 });
 
+test('local patch: convertedonly=1 hides videos until their .frame.mp4 copy exists', async () => {
+    const app = await boot({ search: '?convertedonly=1' });
+    const hrefs = ['IMG_0100.MOV', 'IMG_0100.frame.mp4',          // converted: the copy shows
+        'IMG_0300.MOV',                                           // still waiting: hidden
+        'waiting.mp4', 'photo.JPG', 'holiday.frame.mp4'];         // a pending .mp4 hidden, photos untouched
+    app.context.DOMParser = class { parseFromString() {
+        return { querySelectorAll: () => hrefs.map(href => ({ getAttribute: () => href })) };
+    } };
+    const listing = await vm.runInContext("scanDirectory('Family', { bypassCache: true })", app.context);
+    const names = Array.from(listing.filePaths, p => decodeURIComponent(p.split('/').pop())).sort();
+    assert.deepEqual(names, ['IMG_0100.frame.mp4', 'holiday.frame.mp4', 'photo.JPG'].sort());
+});
+
 test('local patch: the page makes no render-blocking request to an outside host (frame VLAN has no internet)', () => {
     const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
     const head = html.slice(0, html.indexOf('</head>'));

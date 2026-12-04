@@ -1500,6 +1500,11 @@ function parsePairSettings(search) {
     return ['1', 'true', 'on', 'yes'].includes(String(new URLSearchParams(search).get('pair') ?? '').toLowerCase());
 }
 const pairEnabled = parsePairSettings(location.search);
+// Local patch: ?convertedonly=1 shows a video only once the NAS converter has written its playable copy
+// (X.frame.mp4). A video that is still waiting to be converted, or that could not be converted, stays hidden
+// instead of failing to render on the frame.
+const convertedOnly = ['1', 'true', 'on', 'yes'].includes(
+    String(new URLSearchParams(location.search).get('convertedonly') ?? '').toLowerCase());
 function isPortraitSize(width, height) { return width > 0 && height > width * PAIR_PORTRAIT_RATIO; }
 function isPairable(file) { return isImageFile(file) && !/\.gif$/i.test(file); }
 const pairImageCache = new Map(); // file -> Promise<HTMLImageElement | null>
@@ -2507,6 +2512,11 @@ async function scanDirectory(folder = currentFolder, options = {}) {
     for (const name of Array.from(files)) {
         if (/\.frame\.mp4$/i.test(name) || !isVideoFile(name)) continue;
         if (convertedBases.has(baseOf(name))) files.delete(name);
+    }
+    if (convertedOnly) {
+        for (const name of Array.from(files)) {
+            if (isVideoFile(name) && !/\.frame\.mp4$/i.test(name)) files.delete(name);
+        }
     }
     for (const name of Array.from(files)) {
         if (!/\.(mov|frame\.mp4)$/i.test(name)) continue;

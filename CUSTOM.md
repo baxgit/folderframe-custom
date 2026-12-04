@@ -20,7 +20,7 @@ The `main` branch is meant to stay a clean copy of upstream, so new releases can
 | `blur=kiosk` | The same idea with a **lighter, sharper** blur, so the sides keep recognisable shapes from the photo. Closer to the look of Immich Kiosk. |
 | `bluramount=<0-100>` | Blur strength in pixels, for either mode. Defaults: 28 for `soft`, 10 for `kiosk`. |
 | `fade=<milliseconds>` | A **true crossfade** between photos, for example `fade=1500`. Upstream clears the old photo before the next one appears, which shows a black gap. With this option the old photo fades out while the new one fades in. Maximum 10000. Ignored if the system's "reduce motion" setting is on. |
-| `clock=br` | A small **clock** over the photo, in the bottom right. Also `tr`, `tl`, `bl`; `clock=1` means bottom right. |
+| `clock=br` (add `&convertedonly=1` to hide videos until converted) | A small **clock** over the photo, in the bottom right. Also `tr`, `tl`, `bl`; `clock=1` means bottom right. |
 | `clockfmt=12` | Use 12-hour time ("9:30 pm") instead of the default 24-hour ("21:30"). |
 | `newest=<N>` | **Newest photos first.** Each round of the shuffle starts with the `N` most recent photos, newest first, then continues with everything else in random order. When every photo has been shown a new round starts and the newest lead again. For example `newest=20&shuffle=1`. Maximum 1000. Turns on upstream's "newest" sorting by itself. Without shuffle (`shuffle=0`) this is simply newest-to-oldest. |
 | `pair=1` | **Two portrait photos side by side.** When a portrait photo comes up, a second portrait photo is shown beside it so the screen is used well. Landscape photos, square photos, GIFs and videos are shown alone. See "How pairing works" below. |
@@ -225,3 +225,13 @@ The converter also tidies up: when an original video is deleted from the library
 It waits until the copy has been orphaned on two scans in a row (about 5-10 minutes), so a moved folder or a flaky
 mount cannot cost you a copy. Only files ending `.frame.mp4` are ever deleted, and only when no video of the same name
 sits beside them.
+
+## Hide videos until they are ready: `convertedonly=1`
+
+Add `&convertedonly=1` to the frame's URL. A video is then shown only once its `.frame.mp4` copy exists, so a new
+upload that the converter has not reached yet (or one that could not be converted) is hidden instead of failing to
+render. To make this work for every video, the converter now also gives videos that already play on the Pi (H.264, up to
+1080p) a `.frame.mp4` name, as a hard link (no re-encode, no extra disk space; a plain copy if the link is refused).
+Expect a new video to appear after roughly: the upload settling (`MIN_AGE`, 2 min) + the next scan (`INTERVAL`, up to 5
+min) + the conversion time. Without the option, nothing is hidden and the old behaviour applies. If the converter
+container is stopped, new videos simply stay hidden until it runs again.
