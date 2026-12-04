@@ -3886,6 +3886,13 @@ test('local patch: hides a .mov whose date-time stamp is within 2 s of a still, 
         'IMG_20260910_092229.HEIC', 'IMG_20261009_135300.MOV', 'IMG_20261010_135300.HEIC', 'IMG_E0042.HEIC'].sort());
 });
 
+test('local patch: the page makes no render-blocking request to an outside host (frame VLAN has no internet)', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+    const head = html.slice(0, html.indexOf('</head>'));
+    assert.doesNotMatch(head, /<link[^>]+(?:fonts\.googleapis|fonts\.gstatic)/i);
+    assert.doesNotMatch(head, /<(?:link|script)[^>]+(?:href|src)=["']https?:\/\//i);
+});
+
 test('local patch: a converted copy (X.frame.mp4) replaces its original video, and hides with a Live Photo', async () => {
     const app = await boot();
     const hrefs = ['IMG_0100.MOV', 'IMG_0100.frame.mp4',                       // converted: only the copy shows

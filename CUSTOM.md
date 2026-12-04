@@ -205,6 +205,11 @@ unsupported and switches to the compatible H.264 stream by itself. It needs `FOL
 (the compose file in this folder sets it). Transcoding is software-only, so large 4K clips may stutter on a small NAS;
 iPhone Settings > Camera > Formats > Most Compatible records new videos as H.264 and avoids the transcode.
 
+## No outside requests on first paint
+
+`index.html` no longer links Google Fonts (Rhodium Libre, unused by any stylesheet rule). On a VLAN with no internet that request
+blocked the first paint for about 1.6 minutes. The Dockerfile now copies `index.html` over the upstream one.
+
 ## Converting videos once, in the background (`custom/converter/`)
 
 Live conversion maxes out a small NAS CPU. The `converter` service in `custom/compose.yaml` runs `convert.sh`
