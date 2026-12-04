@@ -4246,12 +4246,23 @@ function showMedia(index, { preservePhotoInfo = false, solo = false } = {}) {
             }
         };
         const playbackMode = session.videoMode;
-        video.play().catch(err => {
+        const reportPlayFailure = err => {
             // Format errors are handled by MediaError, never inferred from a
             // rejected play() promise (which can simply be autoplay denial).
             if (isCurrent() && session.videoMode === playbackMode && !session.videoFallbackPending &&
                 !mediaFailed && err.name !== 'AbortError' && err.name !== 'NotSupportedError' &&
                 (!session.videoFallbackAttempted || err.name === 'NotAllowedError')) showMediaError(livePhoto ? 'live-photo' : 'video', filepath, err);
+        };
+        video.play().catch(err => {
+            // Local patch: a frame that boots straight into a video has had no touch or click yet, so Chromium refuses
+            // to start it with sound. Play it muted instead of showing an error; the next video starts with sound again
+            // once anyone has tapped the screen (or always, if Chromium runs with --autoplay-policy=no-user-gesture-required).
+            if (err?.name === 'NotAllowedError' && !video.muted && isCurrent() && session.videoMode === playbackMode) {
+                video.muted = true;
+                video.play().catch(reportPlayFailure);
+                return;
+            }
+            reportPlayFailure(err);
         });
         video.onended = () => { if (isCurrent() && slideshowPlaying) nextSlideshowMedia(); };
         video.ontimeupdate = () => {

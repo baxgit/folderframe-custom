@@ -247,3 +247,10 @@ helper's port (default 8099). Off unless `power=1` is in the URL.
 `&touch=1` makes the viewer controls bigger for a touch screen (58 px toolbar buttons, 60 px menu rows, larger
 text, interval selector and next/previous arrows) and removes these from the viewer: Full (fullscreen), TV Mode,
 Download, "Try compatible playback", the Fit/Original toggle, Rotate and the keyboard-hint line at the bottom. Off unless `touch=1` is in the URL, so laptops and phones keep the normal controls.
+
+## Video as the first item after boot
+
+Chromium will not start a video with sound until someone has touched or clicked the page, so a frame that boots straight
+into a video used to show a "playback blocked" error. The viewer now retries muted automatically. Videos after a first
+tap play with sound again. To have sound from the very first video, start Chromium with
+`--autoplay-policy=no-user-gesture-required` (in `~/.config/labwc/autostart`).

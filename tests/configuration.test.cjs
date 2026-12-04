@@ -2353,12 +2353,25 @@ test('unavailable originals and services, network errors, and autoplay denial do
         if (failure === 'autoplay') video.play = () => Promise.reject({ name: 'NotAllowedError' });
         vm.runInContext("mediaFiles = ['https://example.test/photos/clip.mp4']; enterFullScreenViewer(0)", app.context);
         if (failure === 'off') vm.runInContext("videoTranscodeFallback = 'off'", app.context);
-        if (failure === 'autoplay') await Promise.resolve();
+        if (failure === 'autoplay') await new Promise(resolve => setImmediate(resolve));
         else { video.error = { code: failure === 'network' ? 2 : 4 }; await video.onerror(); }
         assert.equal(vm.runInContext('viewerSession?.videoMode', app.context), undefined);
         assert.equal(app.get('video-error-overlay').style.display, 'flex');
         if (['network', 'autoplay', 'off'].includes(failure)) assert.equal(requests.length, 0);
     }
+});
+
+test('local patch: a video refused for autoplay with sound is retried muted instead of showing an error', async () => {
+    const app = await boot();
+    vm.runInContext("mediaFiles = ['https://example.test/photos/clip.mp4']", app.context);
+    const video = app.get('gallery-video');
+    const plays = [];
+    video.play = () => { plays.push(video.muted); return video.muted ? Promise.resolve() : Promise.reject({ name: 'NotAllowedError' }); };
+    vm.runInContext('enterFullScreenViewer(0)', app.context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(plays, [false, true]);
+    assert.equal(video.muted, true);
+    assert.notEqual(app.get('video-error-overlay').style.display, 'flex');
 });
 
 test('navigation cancels pending fallback and clears an active video request', async () => {
@@ -3364,7 +3377,7 @@ test('video errors distinguish network, decoding, and blocked autoplay', async (
     assert.match(app.get('video-error-text').textContent, /decode/);
     video.play = () => Promise.reject({ name: 'NotAllowedError' });
     app.get('btn-retry-media-error').listeners.click();
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     assert.match(app.get('video-error-text').textContent, /blocked/);
     assert.equal(app.state().slideshowPlaying, false);
 });
