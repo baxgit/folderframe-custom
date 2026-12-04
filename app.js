@@ -4484,6 +4484,30 @@ function showMediaError(kind, filepath, error) {
     videoErrorOverlay.style.display = 'flex';
     scheduleErrorAdvance();
     if (!slideshowPlaying) showUI();
+    if (error?.name !== 'NotAllowedError' && error?.name !== 'TimeoutError') void dropMediaIfGone(filepath, mediaLoadId);
+}
+
+// Local patch: a file deleted from the NAS stays in the page's list until the next rescan (and the converted copy of a
+// deleted video lingers for a minute or two as well). When the server says the file no longer exists (404/410), take it
+// out of the list at once and carry on with the slideshow, instead of showing the error each time round.
+async function mediaIsGone(filepath) {
+    try {
+        const response = await fetch(filepath, { method: 'HEAD', cache: 'no-store' });
+        return response.status === 404 || response.status === 410;
+    } catch { return false; }
+}
+async function dropMediaIfGone(filepath, loadId) {
+    if (!await mediaIsGone(filepath)) return;
+    const at = mediaFiles.indexOf(filepath);
+    if (at < 0 || mediaFiles.length < 2) return;                 // keep the error screen if it was the only file
+    const wasShown = loadId === mediaLoadId && mediaFiles[currentIndex] === filepath;
+    mediaFiles = mediaFiles.filter(file => file !== filepath);
+    if (wasShown) currentIndex = (at - 1 + mediaFiles.length) % mediaFiles.length;   // so "next" lands on the file after it
+    else if (at < currentIndex) currentIndex--;
+    reconcileShuffleHistory();
+    if (wasShown && slideshowPlaying && !isGridViewActive) nextSlideshowMedia();
+    else if (!isGridViewActive) mediaIndex.textContent = `${currentIndex + 1} / ${mediaFiles.length}`;
+    void loadGallery({ preserveView: true, silent: true, automatic: true });   // bring the list in line with the server
 }
 
 function scheduleErrorAdvance() {

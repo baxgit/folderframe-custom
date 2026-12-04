@@ -2294,7 +2294,9 @@ test('video fallback is lazy, checks original availability, and transitions only
     assert.equal(requests.length, 2);
     assert.equal(requests[1][1], 'HEAD');
     await video.onerror();
-    assert.equal(requests.length, 2);
+    // (the error screen also checks that the file still exists: a HEAD of the original, which is not a transcode request)
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[2], ['https://example.test/photos/nested/Apple%20clip.mov', 'HEAD']);
     assert.equal(app.get('video-error-overlay').style.display, 'flex');
 });
 
@@ -2357,7 +2359,7 @@ test('unavailable originals and services, network errors, and autoplay denial do
         else { video.error = { code: failure === 'network' ? 2 : 4 }; await video.onerror(); }
         assert.equal(vm.runInContext('viewerSession?.videoMode', app.context), undefined);
         assert.equal(app.get('video-error-overlay').style.display, 'flex');
-        if (['network', 'autoplay', 'off'].includes(failure)) assert.equal(requests.length, 0);
+        if (['network', 'autoplay', 'off'].includes(failure)) assert.equal(requests.filter(url => !url.endsWith('/photos/clip.mp4')).length, 0);   // no transcode request
     }
 });
 
@@ -4197,6 +4199,31 @@ test('local patch: the shuffle deck copes with one, two and growing libraries', 
         shuffleRound = new Set(['/photos/a.jpg', '/photos/b.jpg']);`, app.context);   // a and b already shown this round
     vm.runInContext('nextMedia()', app.context);
     assert.equal(vm.runInContext('shown', app.context)[0], '/photos/c.jpg');
+});
+
+test('local patch: a file the server no longer has is dropped from the list and the slideshow moves on', async () => {
+    const app = await boot();
+    const requests = [];
+    app.context.fetch = async (url, options) => { requests.push([url, options.method]); return { ok: false, status: url.endsWith('b.jpg') ? 404 : 200, json: async () => ({}), text: async () => '' }; };
+    vm.runInContext(`mediaFiles = ['/p/a.jpg', '/p/b.jpg', '/p/c.jpg']; currentIndex = 1; slideshowPlaying = true; isGridViewActive = false;
+        var shown = []; showMedia = index => { currentIndex = index % mediaFiles.length; shown.push(mediaFiles[currentIndex]); };
+        loadGallery = async () => { loadGalleryCalls++; }; var loadGalleryCalls = 0;
+        showMediaError('image', '/p/b.jpg', new Error('x'));`, app.context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [['/p/b.jpg', 'HEAD']]);
+    assert.deepEqual(Array.from(vm.runInContext('mediaFiles', app.context)), ['/p/a.jpg', '/p/c.jpg']);
+    assert.deepEqual(Array.from(vm.runInContext('shown', app.context)), ['/p/c.jpg'], 'moves straight on to the next photo');
+    assert.equal(vm.runInContext('loadGalleryCalls', app.context), 1, 'and rescans the folder');
+    // a file that is still there (the error was something else) stays in the list
+    vm.runInContext(`mediaFiles = ['/p/a.jpg', '/p/c.jpg']; currentIndex = 0; shown.length = 0; showMediaError('image', '/p/a.jpg', new Error('x'));`, app.context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(vm.runInContext('mediaFiles.length', app.context), 2);
+    assert.equal(vm.runInContext('shown.length', app.context), 0);
+    // the only file is never dropped
+    app.context.fetch = async () => ({ ok: false, status: 404 });
+    vm.runInContext(`mediaFiles = ['/p/only.jpg']; currentIndex = 0; showMediaError('image', '/p/only.jpg', new Error('x'));`, app.context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(vm.runInContext('mediaFiles.length', app.context), 1);
 });
 
 test('local patch: without ?newest the shuffle behaves as upstream', async () => {

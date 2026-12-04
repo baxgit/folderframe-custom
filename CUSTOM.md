@@ -262,3 +262,10 @@ picking after the first pass, so some photos came round far more often than othe
 random order, before any photo is shown a second time; then a new round starts. The last few photos of one round are
 kept out of the first few picks of the next so nothing repeats back-to-back at the join. Photos added by auto-refresh
 join the current round. A page reload starts a new round. `newest=<N>` rounds work as before.
+
+## Deleted files
+
+When a photo or video fails to load, the viewer now asks the server whether the file still exists. If the answer is
+404 or 410 the file is removed from the list at once, the slideshow moves straight on, and the folder is rescanned. The
+file is not shown (or retried) on later rounds. The last remaining file is never removed, so an empty library still shows
+the error screen. Without this, a deleted file stayed in the list until the next automatic rescan.
