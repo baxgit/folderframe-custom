@@ -220,3 +220,8 @@ skips Live Photo clips, Synology `@eaDir` folders and files still being uploaded
 not retry a file that failed unless the file changes. Originals are never modified. The viewer hides an original
 once its `.frame.mp4` exists (and hides the copy of a Live Photo clip with the clip). To start over, delete the
 `.frame.mp4` files. Videos already in H.264 up to 1080p are left alone.
+
+The converter also tidies up: when an original video is deleted from the library, its `.frame.mp4` copy is removed too.
+It waits until the copy has been orphaned on two scans in a row (about 5-10 minutes), so a moved folder or a flaky
+mount cannot cost you a copy. Only files ending `.frame.mp4` are ever deleted, and only when no video of the same name
+sits beside them.

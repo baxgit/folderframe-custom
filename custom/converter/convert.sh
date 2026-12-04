@@ -18,7 +18,7 @@ THREADS="${THREADS:-1}"               # CPU threads ffmpeg may use. 1 leaves the
 LIVE_MAX="${LIVE_MAX:-4}"             # a .mov shorter than this many seconds with a still beside it is a Live Photo clip
 ONCE="${ONCE:-0}"                     # 1 = one scan then exit (testing)
 
-mkdir -p "$STATE/failed"
+mkdir -p "$STATE/failed" "$STATE/orphans"
 log() { echo "$(date '+%F %T') $*"; }
 
 needs_conversion() {   # prints a reason if $1 should be converted, nothing if it plays natively
@@ -77,9 +77,29 @@ scan() {
              ! -iname '*.frame.mp4' ! -name '.*' ! -path '*/@eaDir/*' ! -path '*/#recycle/*' ! -path '*/.@__thumb/*' -print0)
 }
 
+# Remove a converted copy once its original has been deleted from the library. A copy is only removed when it has
+# been an orphan on two scans in a row, so a moved folder or a flaky mount cannot cost you a copy.
+cleanup_orphans() {
+    local c stem ext found key
+    while IFS= read -r -d '' c; do
+        stem="${c%.frame.mp4}"; found=0
+        for ext in mov MOV Mov mp4 MP4 Mp4 m4v M4V mkv MKV avi AVI 3gp 3GP mpg MPG mpeg MPEG wmv WMV; do
+            [ -e "$stem.$ext" ] && { found=1; break; }
+        done
+        key=$(printf '%s' "$c" | md5sum | cut -d' ' -f1)
+        if [ "$found" = 1 ]; then rm -f "$STATE/orphans/$key"; continue; fi
+        if [ -e "$STATE/orphans/$key" ]; then
+            rm -f "$c" "$STATE/orphans/$key" && log "removed:    $c (its original video is gone)"
+        else
+            : > "$STATE/orphans/$key"      # first sighting: remove on the next scan if still orphaned
+        fi
+    done < <(find "$SRC" -type f -iname '*.frame.mp4' ! -path '*/@eaDir/*' ! -path '*/#recycle/*' -print0)
+}
+
 log "converter started: watching $SRC every ${INTERVAL}s (fit ${MAXW}x${MAXH}, crf $CRF, preset $PRESET)"
 while true; do
     scan
+    cleanup_orphans
     [ "$ONCE" = "1" ] && break
     sleep "$INTERVAL"
 done
