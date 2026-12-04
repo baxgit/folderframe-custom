@@ -3899,12 +3899,12 @@ test('local patch: convertedonly=1 hides videos until their .frame.mp4 copy exis
     assert.deepEqual(names, ['IMG_0100.frame.mp4', 'holiday.frame.mp4', 'photo.JPG'].sort());
 });
 
-test('local patch: touch=1 switches on the touch-ui class that enlarges the viewer controls and hides four items', async () => {
+test('local patch: touch=1 switches on the touch-ui class that enlarges the viewer controls and hides the unwanted items', async () => {
     assert.equal((await boot()).context.parseTouchUi(''), false);
     assert.equal((await boot()).context.parseTouchUi('?touch=1'), true);
     assert.equal((await boot()).context.parseTouchUi('?touch=no'), false);
     const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
-    for (const id of ['btn-fullscreen', 'btn-tv-mode', 'btn-download', 'btn-compatible-playback']) {
+    for (const id of ['btn-fullscreen', 'btn-tv-mode', 'btn-download', 'btn-compatible-playback', 'btn-image-mode', 'btn-rotate', 'help-hint']) {
         assert.match(css, new RegExp(`body\\.touch-ui #${id}[^{]*\\{[^}]*display:none !important`), id);
     }
 });

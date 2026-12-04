@@ -245,5 +245,5 @@ helper's port (default 8099). Off unless `power=1` is in the URL.
 ## Touch-friendly viewer: `touch=1`
 
 `&touch=1` makes the viewer controls bigger for a touch screen (58 px toolbar buttons, 60 px menu rows, larger
-text, interval selector and next/previous arrows) and removes four items from the viewer: Full (fullscreen), TV Mode,
-Download and "Try compatible playback". Off unless `touch=1` is in the URL, so laptops and phones keep the normal controls.
+text, interval selector and next/previous arrows) and removes these from the viewer: Full (fullscreen), TV Mode,
+Download, "Try compatible playback", the Fit/Original toggle, Rotate and the keyboard-hint line at the bottom. Off unless `touch=1` is in the URL, so laptops and phones keep the normal controls.

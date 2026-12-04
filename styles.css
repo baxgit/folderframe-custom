@@ -1282,7 +1282,8 @@ button, select, .media-error-actions a { touch-action:manipulation; }
 .about-dialog :focus-visible { outline:2px solid #60a5fa; outline-offset:3px; }
 
 /* Local patch: ?touch=1 -> bigger tap targets in the viewer, and the Full, TV Mode, Download and Try compatible
-   playback items are removed (hidden for good, even when the app tries to show them). */
+   playback items, the fit/original toggle, rotate and the help hint line are removed (hidden for good, even when the
+   app tries to show them). */
 body.touch-ui {
     --ff-btn-height:58px;
     --ff-icon-size:28px;
@@ -1293,7 +1294,10 @@ body.touch-ui {
 body.touch-ui #btn-fullscreen,
 body.touch-ui #btn-tv-mode,
 body.touch-ui #btn-download,
-body.touch-ui #btn-compatible-playback { display:none !important; }
+body.touch-ui #btn-compatible-playback,
+body.touch-ui #btn-image-mode,
+body.touch-ui #btn-rotate,
+body.touch-ui #help-hint { display:none !important; }
 body.touch-ui #overlay-header .ff-btn.btn { font-size:17px; min-width:var(--ff-btn-height); }
 body.touch-ui #overlay-header .ff-btn.btn.ff-btn-icon { width:var(--ff-btn-height); min-width:var(--ff-btn-height); }
 body.touch-ui #overlay-header .header-right { gap:8px; }
