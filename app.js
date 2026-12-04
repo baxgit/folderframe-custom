@@ -1630,6 +1630,9 @@ const viewerOptionsMenu = $('viewer-options-menu');
 // computer it runs on, so the buttons call a small helper service on the Pi (custom/pi/frame-power.py) that listens
 // on 127.0.0.1 only. The browser on any other device cannot reach it, so the buttons do nothing there. Each button
 // needs a second tap within 5 seconds to confirm. ?powerport= changes the helper's port (default 8099).
+function parseTouchUi(search) {
+    return ['1', 'true', 'on', 'yes'].includes(String(new URLSearchParams(search).get('touch') ?? '').toLowerCase());
+}
 function parsePowerSettings(search) {
     const params = new URLSearchParams(search);
     const enabled = ['1', 'true', 'on', 'yes'].includes(String(params.get('power') ?? '').toLowerCase());
@@ -1825,6 +1828,8 @@ async function loadConfiguration() {
     document.body.classList.toggle('hide-filenames', !startupSettings.showFilenames);
     document.body.classList.toggle('hide-viewer-button-labels', !startupSettings.showButtonLabels);
     document.body.classList.toggle('controls-free', !controlsEnabled);
+    // Local patch: ?touch=1 (see the touch-ui rules at the end of styles.css).
+    document.body.classList.toggle('touch-ui', parseTouchUi(location.search));
     currentFolder = startupSettings.album;
     galleryViewMode = startupSettings.view;
     sortMode = startupSettings.sort;

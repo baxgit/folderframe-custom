@@ -3899,6 +3899,16 @@ test('local patch: convertedonly=1 hides videos until their .frame.mp4 copy exis
     assert.deepEqual(names, ['IMG_0100.frame.mp4', 'holiday.frame.mp4', 'photo.JPG'].sort());
 });
 
+test('local patch: touch=1 switches on the touch-ui class that enlarges the viewer controls and hides four items', async () => {
+    assert.equal((await boot()).context.parseTouchUi(''), false);
+    assert.equal((await boot()).context.parseTouchUi('?touch=1'), true);
+    assert.equal((await boot()).context.parseTouchUi('?touch=no'), false);
+    const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+    for (const id of ['btn-fullscreen', 'btn-tv-mode', 'btn-download', 'btn-compatible-playback']) {
+        assert.match(css, new RegExp(`body\\.touch-ui #${id}[^{]*\\{[^}]*display:none !important`), id);
+    }
+});
+
 test('local patch: power=1 adds confirm-first restart and shut down buttons that call the local helper', async () => {
     const app = await boot();
     const plain = value => JSON.parse(JSON.stringify(value));   // objects made inside the app's own context

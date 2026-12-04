@@ -1280,3 +1280,27 @@ button, select, .media-error-actions a { touch-action:manipulation; }
 .about-status:empty { display:none; }
 .about-copy-text { box-sizing:border-box; width:100%; margin-top:12px; padding:10px; background:#242424; color:#eee; border:1px solid #666; border-radius:6px; resize:vertical; }
 .about-dialog :focus-visible { outline:2px solid #60a5fa; outline-offset:3px; }
+
+/* Local patch: ?touch=1 -> bigger tap targets in the viewer, and the Full, TV Mode, Download and Try compatible
+   playback items are removed (hidden for good, even when the app tries to show them). */
+body.touch-ui {
+    --ff-btn-height:58px;
+    --ff-icon-size:28px;
+    --ff-header-pill-min:68px;
+    --ff-btn-radius:12px;
+    --ff-btn-padding-x:18px;
+}
+body.touch-ui #btn-fullscreen,
+body.touch-ui #btn-tv-mode,
+body.touch-ui #btn-download,
+body.touch-ui #btn-compatible-playback { display:none !important; }
+body.touch-ui #overlay-header .ff-btn.btn { font-size:17px; min-width:var(--ff-btn-height); }
+body.touch-ui #overlay-header .ff-btn.btn.ff-btn-icon { width:var(--ff-btn-height); min-width:var(--ff-btn-height); }
+body.touch-ui #overlay-header .header-right { gap:8px; }
+body.touch-ui #overlay-header .viewer-options-menu { width:min(300px, calc(100vw - 20px)); gap:8px; padding:10px; }
+body.touch-ui #overlay-header .viewer-options-menu .ff-btn.btn { height:60px; padding:0 16px; gap:14px; font-size:18px; width:100%; }
+body.touch-ui #overlay-header .viewer-options-menu .timer-control { min-height:60px; gap:12px; }
+body.touch-ui #overlay-header .viewer-options-menu .timer-control label { font-size:18px; }
+body.touch-ui #overlay-header .viewer-options-menu .custom-select { height:56px; width:110px; font-size:18px; padding:0 10px; }
+body.touch-ui .nav-arrow { width:84px; height:84px; }
+body.touch-ui .nav-arrow svg { width:40px; height:40px; }
